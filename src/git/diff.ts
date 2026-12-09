@@ -142,7 +142,9 @@ export async function diffTree(repo: Repo, from: string, to: string, opts: DiffO
 
 /** Diff for a single commit vs first parent (or via diff-tree root handling). */
 export async function diffCommit(repo: Repo, sha: string, opts: DiffOpts & { parent?: string | null }): Promise<DiffFile[]> {
-  const parent = opts.parent ?? `${sha}^`;
+  // parent === null means a root commit (diff against the empty tree);
+  // only an absent (undefined) option defaults to the first-parent rev.
+  const parent = opts.parent === undefined ? `${sha}^` : opts.parent;
   const wflag = opts.whitespace ? ['-w'] : [];
   const rawArgs = ['diff-tree', '-r', '-M', '-C', '--raw', '-z', ...wflag];
   // Root commit: diff-tree with --root.

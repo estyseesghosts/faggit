@@ -13,7 +13,7 @@ import { globalEmail } from './render/pages/home';
 
 async function buildClientJs(): Promise<string> {
   const entry = join(import.meta.dir, 'public', 'app.ts');
-  const result = await Bun.build({ entrypoints: [entry], target: 'browser', minify: true });
+  const result = await Bun.build({ entrypoints: [entry], target: 'browser', format: 'iife', minify: true });
   if (!result.success) throw new Error(result.logs.map((l) => l.message).join('\n'));
   const blob = result.outputs[0];
   if (!blob) throw new Error('Client build produced no output');
@@ -22,7 +22,7 @@ async function buildClientJs(): Promise<string> {
 
 async function buildHljsJs(): Promise<string> {
   const entry = join(import.meta.dir, 'public', 'hljs-entry.ts');
-  const result = await Bun.build({ entrypoints: [entry], target: 'browser', minify: true });
+  const result = await Bun.build({ entrypoints: [entry], target: 'browser', format: 'iife', minify: true });
   if (!result.success) {
     // Fallback: serve vendored common build if present.
     const candidates = ['node_modules/highlight.js/lib/browser/highlight.min.js', 'node_modules/highlight.js/lib/common.js'];

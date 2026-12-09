@@ -33,6 +33,7 @@ ${priorPath ? html`<a class="btn small" href="${base}/-/blame/${encodeURICompone
       : html`<td class="blamegutter"></td>`;
     rows.push(html`<tr class="blamerow" id="L${n}">${gutter}<td class="lineno"><a href="#L${n}" data-line-link="${n}">${n}</a></td><td class="linecode" data-line="${n}">${l.content || ' '}</td></tr>`);
   });
-  const payload = escapeHtml(JSON.stringify({ text: lines.map((l) => l.content).join('\n'), lang: '' })).replace(/<\//g, '<\\/');
+  // Script-JSON payload: do not HTML-escape (script data is not entity-decoded); encode '<' as \u003c.
+  const payload = JSON.stringify({ text: lines.map((l) => l.content).join('\n'), lang: '' }).replace(/</g, '\u003c');
   return html`<div class="blameview" data-lang=""><table class="codetable"><tbody>${rows}</tbody></table><script type="application/json" id="code-src">${raw(payload)}</script></div>`;
 }

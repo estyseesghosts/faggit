@@ -74,7 +74,8 @@ function unifiedBody(f: DiffFile): ReturnType<typeof html> {
     if (l.kind !== 'add') oldSeq.push(l.text);
     if (l.kind !== 'del') newSeq.push(l.text);
   }
-  const payload = escapeHtml(JSON.stringify({ old: oldSeq, new: newSeq })).replace(/<\//g, '<\\/');
+  // Script-JSON payload: do not HTML-escape (script data is not entity-decoded); encode '<' as \u003c.
+  const payload = JSON.stringify({ old: oldSeq, new: newSeq }).replace(/</g, '\u003c');
   return html`<div class="diffbody"><table class="diffcode"><tbody>${rows}</tbody></table><script type="application/json" class="diff-src">${raw(payload)}</script></div>`;
 }
 
