@@ -147,7 +147,8 @@ git submodule deinit -q submod2 2>/dev/null || true
 
 # --- shallow + partial clones ---
 git clone -q --depth 1 "file://$ROOT/alpha" "$ROOT/shallow" 2>/dev/null || true
-git clone -q --filter=blob:none --no-checkout "file://$ROOT/alpha" "$ROOT/partial" 2>/dev/null || true
+git -C "$ROOT/alpha" config uploadpack.allowFilter true
+git -c uploadpack.allowFilter=true clone -q --filter=blob:none --no-checkout "file://$ROOT/alpha" "$ROOT/partial" 2>/dev/null || true
 
 # --- weird names repo ---
 mkdir -p "$ROOT/weird" && cd "$ROOT/weird" && git init -q -b main
