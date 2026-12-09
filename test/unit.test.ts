@@ -17,6 +17,7 @@ import { sanitizeMarkdownHtml, renderMarkdown } from '../src/render/markdown';
 import { validateWorktreePath } from '../src/fs/worktree';
 import { computeLanes } from '../src/git/log';
 import { matchesIgnore } from '../src/config';
+import { LruCache, approxBytes, buildWarmCacheData, parseWarmCacheData, isWarmSummaryValue, saveWarmSummaries, loadWarmSummaries, saveWarmCache } from '../src/cache';
 import { mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -246,5 +247,34 @@ describe(':worktree containment', () => {
     const through = await validateWorktreePath(repo, 'escape.txt/inner');
     expect(through.ok).toBe(false);
     await rm(base, { recursive: true, force: true });
+  });
+});
+
+describe('warm disk cache', () => {
+  const summary = {
+    description: 'Alpha fixture', topics: ['fixture'], license: 'MIT',
+    language: 'TypeScript', languageColor: '#3178c6', branchCount: 3, tagCount: 2,
+    dirty: 1, ahead: 0, behind: 0, updated: 1700000000, spark: [0, 1, 0],
+    sizeBytes: 1234, shallow: false,
+  };
+  test('round-trips summaries and ignores non-summary entries', async () => {
+    const dir = join(process.env.TMPDIR ?? '/tmp', `gitshelf-warm-${process.pid}`);
+    await rm(dir, { recursive: true, force: true });
+    const cache = new LruCache<unknown>(1024 * 1024);
+    cache.set('summary:alpha:abc123', summary, approxBytes(summary));
+    cache.set('other:key', { nope: true }, 10);
+    const n = await saveWarmSummaries(dir, cache);
+    expect(n).toBe(1);
+    const loaded = await loadWarmSummaries(dir);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].key).toBe('summary:alpha:abc123');
+    expect(isWarmSummaryValue(loaded[0].value)).toBe(true);
+    const doc = buildWarmCacheData(cache, '2026-01-01T00:00:00.000Z');
+    expect(doc.version).toBe(1);
+    expect(parseWarmCacheData(doc)?.summaries).toHaveLength(1);
+    expect(parseWarmCacheData({ version: 99, savedAt: 'x', summaries: [] })).toBeNull();
+    expect(parseWarmCacheData({ version: 1, savedAt: 'x', summaries: [{ key: 'summary:x:y', value: { bad: 1 }, bytes: 3 }] })?.summaries).toHaveLength(0);
+    await expect(saveWarmCache(dir, '../escape.json', doc)).rejects.toThrow('escapes');
+    await rm(dir, { recursive: true, force: true });
   });
 });

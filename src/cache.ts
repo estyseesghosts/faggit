@@ -36,6 +36,10 @@ export class LruCache<T> {
   }
   clear(): void { this.map.clear(); this.total = 0; }
   get size(): number { return this.map.size; }
+  /** Snapshot of current entries (oldest first) without changing recency. */
+  snapshot(): Array<{ key: string; value: T; bytes: number }> {
+    return [...this.map.entries()].map(([key, e]) => ({ key, value: e.value, bytes: e.bytes }));
+  }
 }
 
 /** Approximate byte size of a value for LRU accounting. */
@@ -70,4 +74,69 @@ export async function loadWarmCache(dir: string, name: string): Promise<unknown>
   } catch {
     return undefined;
   }
+}
+
+/** One persisted repo-summary entry (key embeds repo id + fingerprint). */
+export interface WarmSummaryEntry { key: string; value: unknown; bytes: number; }
+
+/** On-disk warm cache document written by saveWarmSummaries. */
+export interface WarmCacheData {
+  version: 1;
+  savedAt: string;
+  summaries: WarmSummaryEntry[];
+}
+
+/** True for values shaped like a persisted RepoSummary. */
+export function isWarmSummaryValue(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const o = value as Record<string, unknown>;
+  return typeof o['description'] === 'string'
+    && Array.isArray(o['topics'])
+    && typeof o['branchCount'] === 'number'
+    && typeof o['tagCount'] === 'number'
+    && typeof o['updated'] === 'number'
+    && Array.isArray(o['spark']);
+}
+
+/** Builds the warm-cache document from current summary entries only. */
+export function buildWarmCacheData(cache: LruCache<unknown>, savedAt: string): WarmCacheData {
+  const summaries: WarmSummaryEntry[] = [];
+  for (const e of cache.snapshot()) {
+    if (!e.key.startsWith('summary:')) continue;
+    if (!isWarmSummaryValue(e.value)) continue;
+    summaries.push({ key: e.key, value: e.value, bytes: e.bytes });
+  }
+  return { version: 1, savedAt, summaries };
+}
+
+/** Validates an untrusted parsed warm-cache document. */
+export function parseWarmCacheData(raw: unknown): WarmCacheData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  if (rec['version'] !== 1) return null;
+  if (typeof rec['savedAt'] !== 'string') return null;
+  if (!Array.isArray(rec['summaries'])) return null;
+  const summaries: WarmSummaryEntry[] = [];
+  for (const item of rec['summaries'] as unknown[]) {
+    if (!item || typeof item !== 'object') continue;
+    const it = item as Record<string, unknown>;
+    if (typeof it['key'] !== 'string' || !(it['key'] as string).startsWith('summary:')) continue;
+    if (!isWarmSummaryValue(it['value'])) continue;
+    const bytes = typeof it['bytes'] === 'number' && it['bytes'] > 0 ? it['bytes'] : approxBytes(it['value']);
+    summaries.push({ key: it['key'] as string, value: it['value'], bytes });
+  }
+  return { version: 1, savedAt: rec['savedAt'] as string, summaries };
+}
+
+/** Persists current repo summaries to warm.json under cacheDir; returns count written. */
+export async function saveWarmSummaries(dir: string, cache: LruCache<unknown>): Promise<number> {
+  const data = buildWarmCacheData(cache, new Date().toISOString());
+  await saveWarmCache(dir, 'warm.json', data);
+  return data.summaries.length;
+}
+
+/** Loads validated warm summaries from cacheDir (empty when absent/corrupt). */
+export async function loadWarmSummaries(dir: string): Promise<WarmSummaryEntry[]> {
+  const parsed = parseWarmCacheData(await loadWarmCache(dir, 'warm.json'));
+  return parsed ? parsed.summaries : [];
 }
