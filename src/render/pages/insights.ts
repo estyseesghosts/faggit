@@ -1,0 +1,201 @@
+/** Insights pages + global activity. */
+import type { AppState, Repo } from '../../context';
+import { html, raw, escapeHtml, layout } from '../html';
+import { repoLayout } from './common';
+import { computeLanguages, contributors, codeFrequency } from '../../git/stats';
+import { defaultBranch, headInfo, verifyCommit } from '../../git/refs';
+import { listCommits } from '../../git/log';
+import { languageBar, frag, avatar } from '../components/common';
+import { fmtDate, relTime } from '../time';
+import { escapeRepoId } from '../../git/repo';
+import { runGit } from '../../git/exec';
+import { targetOf } from '../../git/repo';
+
+/** Insights landing (languages + activity summary). */
+export async function insightsPage(state: AppState, repo: Repo, refParam: string | null): Promise<string> {
+  const base = `/${escapeRepoId(repo.id)}`;
+  const def = (await defaultBranch(repo)) ?? 'HEAD';
+  const ref = refParam ?? def;
+  const sha = await verifyCommit(repo, ref);
+  const langs = sha ? await computeLanguages(repo, sha).catch(() => ({ bar: [], below: [], totalBytes: 0 })) : { bar: [], below: [], totalBytes: 0 };
+  const contribs = sha ? await contributors(repo, sha).catch(() => []) : [];
+  // Activity: commits per week last 52 (bar svg) + punch card
+  const commitsTs = sha ? await listCommits(repo, { ref, limit: 5000 }).catch(() => []) : [];
+  const now = Date.now() / 1000;
+  const weeksArr = new Array<number>(52).fill(0);
+  const punch = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  for (const c of commitsTs) {
+    const age = now - c.committerDate;
+    const idx = 51 - Math.floor(age / (7 * 86400));
+    if (idx >= 0 && idx < 52) weeksArr[idx]++;
+    const d = new Date(c.committerDate * 1000);
+    // JS day: 0 Sun..6 Sat -> punch Mon=0
+    const dow = (d.getDay() + 6) % 7;
+    punch[dow][d.getHours()]++;
+  }
+  const maxWeek = Math.max(1, ...weeksArr);
+  let bars = '';
+  weeksArr.forEach((v, i) => {
+    const h = Math.max(1, (v / maxWeek) * 80);
+    bars += `<rect x="${i * 4}" y="${(90 - h).toFixed(1)}" width="3" height="${h.toFixed(1)}" fill="var(--accent)"><title>${v} commits</title></rect>`;
+  });
+  const activitySvg = raw(`<svg class="activitybars" width="212" height="92" viewBox="0 0 212 92" role="img" aria-label="52 week activity">${bars}</svg>`);
+  const punchMax = Math.max(1, ...punch.flat());
+  let punchRows = '';
+  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  punch.forEach((row, di) => {
+    punchRows += `<tr><th>${dayNames[di]}</th>` + row.map((v, hi) => {
+      const level = v === 0 ? 0 : Math.min(4, Math.ceil((v / punchMax) * 4));
+      const colors = ['var(--border)', 'var(--heat1)', 'var(--heat2)', 'var(--heat3)', 'var(--heat4)'];
+      void colors;
+      return `<td><span class="punchcell punch-${level}" title="${dayNames[di]} ${hi}:00 — ${v} commits"></span></td>`;
+    }).join('') + '</tr>';
+  });
+  const codeFreqFrag = `/_/frag/codefreq?repo=${encodeURIComponent(repo.id)}&ref=${encodeURIComponent(ref)}`;
+  const body = html`
+<div class="pagehead"><h1>Insights</h1> <span class="muted small">ref ${escapeHtml(ref)}${sha ? ` · ${sha.slice(0, 7)}` : ''}</span></div>
+<nav class="tabbar">
+<a class="seg active" href="${base}/-/insights">Overview</a>
+<a class="seg" href="${base}/-/insights/languages">Languages</a>
+<a class="seg" href="${base}/-/insights/contributors">Contributors</a>
+<a class="seg" href="${base}/-/insights/activity">Activity</a>
+<a class="seg" href="${base}/-/insights/code-frequency">Code frequency</a>
+</nav>
+<section class="box"><h2>Languages</h2>${languageBar(langs.bar)}
+${langs.below.length ? html`<div class="muted small">Also: ${langs.below.map((l) => `${l.name} ${l.pct.toFixed(1)}%`).join(' · ')}</div>` : ''}
+<table class="datatable"><tbody>${[...langs.bar, ...langs.below].map((l) => html`<tr><td><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${l.color}"/></svg> ${l.name}</td><td>${l.bytes.toLocaleString()} bytes</td><td>${l.files} files</td><td>${l.pct.toFixed(1)}%</td></tr>`)}</tbody></table>
+</section>
+<section class="box"><h2>Activity (52 weeks)</h2>${activitySvg}
+<h3>Day × hour punch card</h3><table class="punchtable"><tbody>${raw(punchRows)}</tbody></table>
+</section>
+<section class="box"><h2>Top contributors</h2>
+${contribs.slice(0, 20).map((c) => html`<div>${avatar(c.email, c.name, 20)} ${c.name} <span class="muted small">${c.commits} commits</span></div>`)}
+</section>
+<section class="box"><h2>Code frequency</h2>${frag(codeFreqFrag, 'Load code frequency')}</section>`;
+  return repoLayout(state, repo, 'Insights', 'insights', body);
+}
+
+/** Languages subpage. */
+export async function languagesPage(state: AppState, repo: Repo, refParam: string | null): Promise<string> {
+  const def = (await defaultBranch(repo)) ?? 'HEAD';
+  const ref = refParam ?? def;
+  const sha = await verifyCommit(repo, ref);
+  const langs = sha ? await computeLanguages(repo, sha) : { bar: [], below: [], totalBytes: 0 };
+  const body = html`<div class="pagehead"><h1>Languages</h1></div>
+<section class="box">${languageBar(langs.bar)}
+<table class="datatable"><thead><tr><th>Language</th><th>Bytes</th><th>Files</th><th>%</th></tr></thead><tbody>${[...langs.bar, ...langs.below].map((l) => html`<tr><td>${l.name}</td><td>${l.bytes.toLocaleString()}</td><td>${l.files}</td><td>${l.pct.toFixed(1)}%</td></tr>`)}</tbody></table>
+${langs.below.length ? html`<p class="muted small">Data/prose types (excluded from bar): ${langs.below.map((l) => l.name).join(', ')}</p>` : ''}</section>`;
+  return repoLayout(state, repo, 'Languages', 'insights', body);
+}
+
+/** Contributors subpage with stacked weekly SVG. */
+export async function contributorsPage(state: AppState, repo: Repo, refParam: string | null): Promise<string> {
+  const def = (await defaultBranch(repo)) ?? 'HEAD';
+  const ref = refParam ?? def;
+  const sha = await verifyCommit(repo, ref);
+  const contribs = sha ? await contributors(repo, sha) : [];
+  // Weekly per author via log.
+  const palette = ['#0969da', '#8250df', '#1a7f37', '#bc4c00', '#bf3989', '#57606a', '#9a6700', '#0a3069', '#cf222e', '#1f883d'];
+  let svg = '';
+  if (sha && contribs.length) {
+    const top = contribs.slice(0, 20);
+    const weekMap = new Map<string, Map<number, number>>(); // email -> weekStart->count
+    const allWeeks = new Set<number>();
+    const nowWeek = Math.floor(Date.now() / 1000 / (7 * 86400)) * 7 * 86400;
+    for (let i = 0; i < 52; i++) allWeeks.add(nowWeek - i * 7 * 86400);
+    for (const c of top) {
+      const rows = await listCommits(repo, { ref, limit: 5000, author: c.email }).catch(() => []);
+      const m = new Map<number, number>();
+      for (const r of rows) {
+        const w = Math.floor(r.committerDate / (7 * 86400)) * 7 * 86400;
+        m.set(w, (m.get(w) ?? 0) + 1);
+      }
+      weekMap.set(c.email, m);
+    }
+    const weeks = [...allWeeks].sort((a, b) => a - b);
+    const totals = weeks.map((w) => top.reduce((s, c) => s + (weekMap.get(c.email)?.get(w) ?? 0), 0));
+    const max = Math.max(1, ...totals);
+    const bw = 400 / 52;
+    let rects = '';
+    weeks.forEach((w, wi) => {
+      let yBase = 80;
+      top.forEach((c, ci) => {
+        const v = weekMap.get(c.email)?.get(w) ?? 0;
+        if (!v) return;
+        const h = (v / max) * 70;
+        rects += `<rect x="${(wi * bw).toFixed(1)}" y="${(yBase - h).toFixed(1)}" width="${Math.max(1, bw - 0.5).toFixed(1)}" height="${h.toFixed(1)}" fill="${palette[ci % palette.length]}"><title>${escapeHtml(c.name)}: ${v}</title></rect>`;
+        yBase -= h;
+      });
+    });
+    svg = `<svg width="420" height="92" viewBox="0 0 420 92" role="img" aria-label="Contributors per week">${rects}</svg>`;
+  }
+  const body = html`<div class="pagehead"><h1>Contributors</h1></div>
+${svg ? raw(svg) : ''}
+<table class="datatable"><thead><tr><th></th><th>Author</th><th>Commits</th><th>First</th><th>Last</th></tr></thead><tbody>
+${await Promise.all(contribs.map(async (c) => {
+    const rows = await listCommits(repo, { ref, limit: 10000, author: c.email }).catch(() => []);
+    const dates = rows.map((r) => r.committerDate).sort((a, b) => a - b);
+    return `<tr><td>${avatar(c.email, c.name, 20).value}</td><td>${escapeHtml(c.name)} <span class="muted small">&lt;${escapeHtml(c.email)}&gt;</span></td><td>${c.commits}</td><td>${dates[0] ? fmtDate(dates[0]) : '—'}</td><td>${dates.length ? fmtDate(dates[dates.length - 1]) : '—'}</td></tr>`;
+  })).then((rows) => raw(rows.join('')))}
+</tbody></table>`;
+  return repoLayout(state, repo, 'Contributors', 'insights', body);
+}
+
+/** Activity subpage. */
+export async function activityPage(state: AppState, repo: Repo, refParam: string | null): Promise<string> {
+  const def = (await defaultBranch(repo)) ?? 'HEAD';
+  const ref = refParam ?? def;
+  const commits = await listCommits(repo, { ref, limit: 2000 }).catch(() => []);
+  const byDay = new Map<string, number>();
+  for (const c of commits) {
+    const k = new Date(c.committerDate * 1000).toISOString().slice(0, 10);
+    byDay.set(k, (byDay.get(k) ?? 0) + 1);
+  }
+  const body = html`<div class="pagehead"><h1>Activity</h1></div>
+<table class="datatable"><tbody>${[...byDay.entries()].sort().reverse().slice(0, 100).map(([d, n]) => html`<tr><td>${d}</td><td>${n} commits</td></tr>`)}</tbody></table>`;
+  return repoLayout(state, repo, 'Activity', 'insights', body);
+}
+
+/** Code frequency fragment HTML. */
+export async function codeFrequencyFragment(repo: Repo, ref: string): Promise<string> {
+  const data = await codeFrequency(repo, ref).catch(() => []);
+  if (data.length === 0) return '<div class="muted">No data.</div>';
+  const max = Math.max(1, ...data.map((d) => d.added + d.deleted));
+  const bw = Math.max(2, 600 / data.length);
+  let rects = '';
+  data.forEach((d, i) => {
+    const hAdd = (d.added / max) * 60;
+    const hDel = (d.deleted / max) * 60;
+    rects += `<rect x="${(i * bw).toFixed(1)}" y="${(70 - hAdd).toFixed(1)}" width="${Math.max(1, bw - 0.5)}" height="${hAdd.toFixed(1)}" fill="#1a7f37"><title>+${d.added} −${d.deleted} (week of ${new Date(d.week * 1000).toISOString().slice(0, 10)})</title></rect>`;
+    rects += `<rect x="${(i * bw).toFixed(1)}" y="${(70 + hAdd).toFixed(1)}" width="${Math.max(1, bw - 0.5)}" height="${hDel.toFixed(1)}" fill="#cf222e"><title>+${d.added} −${d.deleted}</title></rect>`;
+  });
+  return `<svg width="620" height="140" viewBox="0 0 620 140" role="img" aria-label="Code frequency"><line x1="0" y1="70" x2="620" y2="70" stroke="var(--border)"/>${rects}</svg><div class="muted small">${data.length} weeks · green additions above axis, red deletions below.</div>`;
+}
+
+/** Global activity /_/activity. */
+export async function globalActivityPage(state: AppState, params: URLSearchParams): Promise<string> {
+  const mine = params.get('mine') === '1';
+  const dateFilter = params.get('date') ?? '';
+  const all: Array<{ repo: Repo; sha: string; subject: string; date: number; author: string; email: string }> = [];
+  for (const repo of state.repos) {
+    const commits = await listCommits(repo, { ref: '--all', limit: 200, allRefs: true, since: '30.days.ago' }).catch(() => []);
+    for (const c of commits) {
+      if (mine && state.meEmails.length && !state.meEmails.map((e) => e.toLowerCase()).includes(c.authorEmail.toLowerCase())) continue;
+      if (dateFilter && new Date(c.committerDate * 1000).toISOString().slice(0, 10) !== dateFilter) continue;
+      all.push({ repo, sha: c.sha, subject: c.subject, date: c.committerDate, author: c.authorName, email: c.authorEmail });
+    }
+  }
+  all.sort((a, b) => b.date - a.date);
+  const top = all.slice(0, 200);
+  const groups = new Map<string, typeof top>();
+  for (const c of top) {
+    const k = new Date(c.date * 1000).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    const list = groups.get(k) ?? []; list.push(c); groups.set(k, list);
+  }
+  const body = html`
+<div class="pagehead"><h1>Global activity</h1>
+<form method="get" class="toolbar"><label><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''}> Mine only</label><input name="date" type="date" value="${escapeHtml(dateFilter)}"><button type="submit">Filter</button></form></div>
+${[...groups.entries()].map(([label, list]) => html`<section class="commitgroup"><h3>${label}</h3><div class="box">${list.map((c) => html`<div class="tablerow"><a href="/${escapeRepoId(c.repo.id)}">${c.repo.name}</a> ${avatar(c.email, c.author, 18)} <a href="/${escapeRepoId(c.repo.id)}/-/commit/${c.sha}">${c.subject}</a> <span class="muted small">${c.author} · ${relTime(c.date)}</span></div>`)}</div></section>`)}
+${top.length ? '' : html`<div class="box muted">No recent activity.</div>`}`;
+  return layout(state, 'Activity', body);
+}

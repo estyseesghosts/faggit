@@ -1,0 +1,712 @@
+{
+ "ts": {
+  "name": "TypeScript",
+  "color": "#3178c6"
+ },
+ "mts": {
+  "name": "TypeScript",
+  "color": "#3178c6"
+ },
+ "tsx": {
+  "name": "TypeScript",
+  "color": "#3178c6"
+ },
+ "js": {
+  "name": "JavaScript",
+  "color": "#f1e05a"
+ },
+ "mjs": {
+  "name": "JavaScript",
+  "color": "#f1e05a"
+ },
+ "jsx": {
+  "name": "JavaScript",
+  "color": "#f1e05a"
+ },
+ "cjs": {
+  "name": "JavaScript",
+  "color": "#f1e05a"
+ },
+ "py": {
+  "name": "Python",
+  "color": "#3572A5"
+ },
+ "pyw": {
+  "name": "Python",
+  "color": "#3572A5"
+ },
+ "go": {
+  "name": "Go",
+  "color": "#00ADD8"
+ },
+ "rs": {
+  "name": "Rust",
+  "color": "#dea584"
+ },
+ "java": {
+  "name": "Java",
+  "color": "#b07219"
+ },
+ "c": {
+  "name": "C",
+  "color": "#555555"
+ },
+ "h": {
+  "name": "C",
+  "color": "#555555"
+ },
+ "cpp": {
+  "name": "C++",
+  "color": "#f34b7d"
+ },
+ "cc": {
+  "name": "C++",
+  "color": "#f34b7d"
+ },
+ "cxx": {
+  "name": "C++",
+  "color": "#f34b7d"
+ },
+ "hpp": {
+  "name": "C++",
+  "color": "#f34b7d"
+ },
+ "hh": {
+  "name": "C++",
+  "color": "#f34b7d"
+ },
+ "cs": {
+  "name": "C#",
+  "color": "#178600"
+ },
+ "rb": {
+  "name": "Ruby",
+  "color": "#701516"
+ },
+ "php": {
+  "name": "PHP",
+  "color": "#4F5D95"
+ },
+ "sh": {
+  "name": "Shell",
+  "color": "#89e051"
+ },
+ "bash": {
+  "name": "Shell",
+  "color": "#89e051"
+ },
+ "zsh": {
+  "name": "Shell",
+  "color": "#89e051"
+ },
+ "html": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "htm": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "css": {
+  "name": "CSS",
+  "color": "#663399"
+ },
+ "scss": {
+  "name": "SCSS",
+  "color": "#c6538c"
+ },
+ "sass": {
+  "name": "SCSS",
+  "color": "#c6538c"
+ },
+ "json": {
+  "name": "JSON",
+  "color": "#292929"
+ },
+ "yaml": {
+  "name": "YAML",
+  "color": "#cb171e"
+ },
+ "yml": {
+  "name": "YAML",
+  "color": "#cb171e"
+ },
+ "toml": {
+  "name": "TOML",
+  "color": "#9c4221"
+ },
+ "md": {
+  "name": "Markdown",
+  "color": "#083fa1"
+ },
+ "markdown": {
+  "name": "Markdown",
+  "color": "#083fa1"
+ },
+ "mdx": {
+  "name": "Markdown",
+  "color": "#083fa1"
+ },
+ "lua": {
+  "name": "Lua",
+  "color": "#2c2d72"
+ },
+ "swift": {
+  "name": "Swift",
+  "color": "#F05138"
+ },
+ "kt": {
+  "name": "Kotlin",
+  "color": "#A97BFF"
+ },
+ "kts": {
+  "name": "Kotlin",
+  "color": "#A97BFF"
+ },
+ "scala": {
+  "name": "Scala",
+  "color": "#c22d40"
+ },
+ "pl": {
+  "name": "Perl",
+  "color": "#0298c3"
+ },
+ "pm": {
+  "name": "Perl",
+  "color": "#0298c3"
+ },
+ "r": {
+  "name": "R",
+  "color": "#198CE7"
+ },
+ "dart": {
+  "name": "Dart",
+  "color": "#00B4AB"
+ },
+ "ex": {
+  "name": "Elixir",
+  "color": "#6e4a7e"
+ },
+ "exs": {
+  "name": "Elixir",
+  "color": "#6e4a7e"
+ },
+ "erl": {
+  "name": "Erlang",
+  "color": "#B83998"
+ },
+ "hs": {
+  "name": "Haskell",
+  "color": "#5e5086"
+ },
+ "zig": {
+  "name": "Zig",
+  "color": "#ec915c"
+ },
+ "nim": {
+  "name": "Nim",
+  "color": "#ffc200"
+ },
+ "cr": {
+  "name": "Crystal",
+  "color": "#000100"
+ },
+ "jl": {
+  "name": "Julia",
+  "color": "#a270ba"
+ },
+ "vue": {
+  "name": "Vue",
+  "color": "#41b883"
+ },
+ "svelte": {
+  "name": "Svelte",
+  "color": "#ff3e00"
+ },
+ "sql": {
+  "name": "SQL",
+  "color": "#e38c00"
+ },
+ "graphql": {
+  "name": "GraphQL",
+  "color": "#e10098"
+ },
+ "gql": {
+  "name": "GraphQL",
+  "color": "#e10098"
+ },
+ "proto": {
+  "name": "Proto",
+  "color": "#000000"
+ },
+ "csv": {
+  "name": "CSV",
+  "color": "#237346"
+ },
+ "tsv": {
+  "name": "CSV",
+  "color": "#237346"
+ },
+ "xml": {
+  "name": "XML",
+  "color": "#0060ac"
+ },
+ "txt": {
+  "name": "Text",
+  "color": "#999999"
+ },
+ "text": {
+  "name": "Text",
+  "color": "#999999"
+ },
+ "diff": {
+  "name": "Diff",
+  "color": "#88ddff"
+ },
+ "patch": {
+  "name": "Diff",
+  "color": "#88ddff"
+ },
+ "vim": {
+  "name": "Vim script",
+  "color": "#1997b0"
+ },
+ "el": {
+  "name": "Emacs Lisp",
+  "color": "#c00000"
+ },
+ "lisp": {
+  "name": "Common Lisp",
+  "color": "#3fb68b"
+ },
+ "clj": {
+  "name": "Clojure",
+  "color": "#db5855"
+ },
+ "ml": {
+  "name": "OCaml",
+  "color": "#ef7f6b"
+ },
+ "mli": {
+  "name": "OCaml",
+  "color": "#ef7f6b"
+ },
+ "fs": {
+  "name": "F#",
+  "color": "#b845fc"
+ },
+ "ps1": {
+  "name": "PowerShell",
+  "color": "#012456"
+ },
+ "psm1": {
+  "name": "PowerShell",
+  "color": "#012456"
+ },
+ "bat": {
+  "name": "Batch",
+  "color": "#C1F12E"
+ },
+ "asm": {
+  "name": "Assembly",
+  "color": "#6E4C13"
+ },
+ "s": {
+  "name": "Assembly",
+  "color": "#6E4C13"
+ },
+ "sol": {
+  "name": "Solidity",
+  "color": "#AA6746"
+ },
+ "move": {
+  "name": "Move",
+  "color": "#4a137a"
+ },
+ "tex": {
+  "name": "TeX",
+  "color": "#3C3C3C"
+ },
+ "bib": {
+  "name": "TeX",
+  "color": "#3C3C3C"
+ },
+ "rst": {
+  "name": "reStructuredText",
+  "color": "#141414"
+ },
+ "org": {
+  "name": "Org",
+  "color": "#77aa99"
+ },
+ "ini": {
+  "name": "INI",
+  "color": "#d1dbe0"
+ },
+ "cfg": {
+  "name": "INI",
+  "color": "#d1dbe0"
+ },
+ "conf": {
+  "name": "INI",
+  "color": "#d1dbe0"
+ },
+ "lock": {
+  "name": "Other",
+  "color": "#999999"
+ },
+ "gradle": {
+  "name": "Gradle",
+  "color": "#02303a"
+ },
+ "groovy": {
+  "name": "Groovy",
+  "color": "#4298b8"
+ },
+ "ktm": {
+  "name": "Kotlin",
+  "color": "#A97BFF"
+ },
+ "m": {
+  "name": "Objective-C",
+  "color": "#438eff"
+ },
+ "mm": {
+  "name": "Objective-C",
+  "color": "#438eff"
+ },
+ "astro": {
+  "name": "JavaScript",
+  "color": "#f1e05a"
+ },
+ "prisma": {
+  "name": "Prisma",
+  "color": "#0c344b"
+ },
+ "tf": {
+  "name": "HCL",
+  "color": "#844FBA"
+ },
+ "hcl": {
+  "name": "HCL",
+  "color": "#844FBA"
+ },
+ "nix": {
+  "name": "Nix",
+  "color": "#7e7eff"
+ },
+ "dhall": {
+  "name": "Dhall",
+  "color": "#dfafff"
+ },
+ "ipynb": {
+  "name": "Jupyter Notebook",
+  "color": "#DA5B0B"
+ },
+ "plpgsql": {
+  "name": "SQL",
+  "color": "#e38c00"
+ },
+ "handlebars": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "hbs": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "ejs": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "erb": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "jinja": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "jinja2": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "twig": {
+  "name": "HTML",
+  "color": "#e34c26"
+ },
+ "less": {
+  "name": "CSS",
+  "color": "#663399"
+ },
+ "styl": {
+  "name": "CSS",
+  "color": "#663399"
+ },
+ "wasm": {
+  "name": "WebAssembly",
+  "color": "#654ff0"
+ },
+ "wat": {
+  "name": "WebAssembly",
+  "color": "#654ff0"
+ },
+ "zon": {
+  "name": "Zig",
+  "color": "#ec915c"
+ },
+ "v": {
+  "name": "V",
+  "color": "#4f87c4"
+ },
+ "sv": {
+  "name": "SystemVerilog",
+  "color": "#DAE1C2"
+ },
+ "vhdl": {
+  "name": "VHDL",
+  "color": "#adb2cb"
+ },
+ "pb": {
+  "name": "Proto",
+  "color": "#000000"
+ },
+ "thrift": {
+  "name": "Thrift",
+  "color": "#D12127"
+ },
+ "avdl": {
+  "name": "Avro IDL",
+  "color": "#6682c0"
+ },
+ "cu": {
+  "name": "CUDA",
+  "color": "#3A4E3A"
+ },
+ "cuh": {
+  "name": "CUDA",
+  "color": "#3A4E3A"
+ },
+ "metal": {
+  "name": "Metal",
+  "color": "#FFD35E"
+ },
+ "glsl": {
+  "name": "GLSL",
+  "color": "#568112"
+ },
+ "hlsl": {
+  "name": "HLSL",
+  "color": "#a3f3da"
+ },
+ "wgsl": {
+  "name": "WGSL",
+  "color": "#5058a6"
+ },
+ "elm": {
+  "name": "Elm",
+  "color": "#60B5CC"
+ },
+ "purs": {
+  "name": "PureScript",
+  "color": "#1D222D"
+ },
+ "idr": {
+  "name": "Idris",
+  "color": "#b30000"
+ },
+ "agda": {
+  "name": "Agda",
+  "color": "#315665"
+ },
+ "lean": {
+  "name": "Lean",
+  "color": "#919191"
+ },
+ "coq": {
+  "name": "Coq",
+  "color": "#d3b16a"
+ },
+ "f90": {
+  "name": "Fortran",
+  "color": "#4d41b1"
+ },
+ "f95": {
+  "name": "Fortran",
+  "color": "#4d41b1"
+ },
+ "for": {
+  "name": "Fortran",
+  "color": "#4d41b1"
+ },
+ "ada": {
+  "name": "Ada",
+  "color": "#02f88c"
+ },
+ "pas": {
+  "name": "Pascal",
+  "color": "#E3F171"
+ },
+ "d": {
+  "name": "D",
+  "color": "#ba595e"
+ },
+ "di": {
+  "name": "D",
+  "color": "#ba595e"
+ },
+ "l": {
+  "name": "Lex",
+  "color": "#DBCA00"
+ },
+ "y": {
+  "name": "Yacc",
+  "color": "#4B6C4B"
+ },
+ "g4": {
+  "name": "ANTLR",
+  "color": "#9DC3D6"
+ },
+ "vy": {
+  "name": "Vyper",
+  "color": "#2980b9"
+ },
+ "cairo": {
+  "name": "Cairo",
+  "color": "#142c4e"
+ },
+ "ron": {
+  "name": "RON",
+  "color": "#ef5247"
+ },
+ "pddl": {
+  "name": "PDDL",
+  "color": "#0d00ff"
+ },
+ "cypher": {
+  "name": "Cypher",
+  "color": "#34d6a4"
+ },
+ "sparql": {
+  "name": "SPARQL",
+  "color": "#0c6489"
+ },
+ "bicep": {
+  "name": "Bicep",
+  "color": "#519aba"
+ },
+ "cue": {
+  "name": "CUE",
+  "color": "#5d9b00"
+ },
+ "reg": {
+  "name": "Ragel",
+  "color": "#9d5200"
+ },
+ "hx": {
+  "name": "Haxe",
+  "color": "#df7900"
+ },
+ "moon": {
+  "name": "Moonscript",
+  "color": "#740661"
+ },
+ "tcl": {
+  "name": "Tcl",
+  "color": "#e4cc98"
+ },
+ "awk": {
+  "name": "Awk",
+  "color": "#c1f12e"
+ },
+ "sed": {
+  "name": "sed",
+  "color": "#6794f9"
+ },
+ "jq": {
+  "name": "jq",
+  "color": "#c7254e"
+ },
+ "jsonl": {
+  "name": "JSON",
+  "color": "#292929"
+ },
+ "ndjson": {
+  "name": "JSON",
+  "color": "#292929"
+ },
+ "json5": {
+  "name": "JavaScript",
+  "color": "#f1e05a"
+ },
+ "webmanifest": {
+  "name": "JSON",
+  "color": "#292929"
+ },
+ "__filenames__": {
+  "Makefile": {
+   "name": "Makefile",
+   "color": "#427819"
+  },
+  "Dockerfile": {
+   "name": "Dockerfile",
+   "color": "#384d54"
+  },
+  "CMakeLists.txt": {
+   "name": "CMake",
+   "color": "#064273"
+  },
+  "Gemfile": {
+   "name": "Ruby",
+   "color": "#701516"
+  },
+  "Rakefile": {
+   "name": "Ruby",
+   "color": "#701516"
+  },
+  ".gitignore": {
+   "name": "Ignore List",
+   "color": "#000000"
+  },
+  ".gitattributes": {
+   "name": "Git Attributes",
+   "color": "#000000"
+  },
+  ".bashrc": {
+   "name": "Shell",
+   "color": "#89e051"
+  },
+  ".zshrc": {
+   "name": "Shell",
+   "color": "#89e051"
+  },
+  "meson.build": {
+   "name": "Meson",
+   "color": "#007800"
+  },
+  "BUILD": {
+   "name": "Starlark",
+   "color": "#76d275"
+  },
+  "WORKSPACE": {
+   "name": "Starlark",
+   "color": "#76d275"
+  },
+  "go.mod": {
+   "name": "Go Module",
+   "color": "#00ADD8"
+  },
+  "Cargo.lock": {
+   "name": "Other",
+   "color": "#999999"
+  },
+  "LICENSE": {
+   "name": "Text",
+   "color": "#999999"
+  },
+  "README": {
+   "name": "Markdown",
+   "color": "#083fa1"
+  }
+ }
+}

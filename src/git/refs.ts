@@ -1,0 +1,180 @@
+/** Ref listing, resolution, default branch, ahead/behind. */
+import { join } from 'node:path';
+import type { Repo } from '../context';
+import { runGit } from './exec';
+import { targetOf, pathExists } from './repo';
+
+/** A single ref row. */
+export interface RefInfo {
+  fullRef: string;
+  short: string;
+  objectname: string;
+  peeled: string;
+  type: string;
+  creatordate: number;
+  committerdate: number;
+  authorName: string;
+  authorEmail: string;
+  subject: string;
+  symref: string;
+  upstream: string;
+  aheadBehind: string;
+}
+
+const FMT = '%(refname)%00%(objectname)%00%(*objectname)%00%(objecttype)%00%(creatordate:unix)%00%(committerdate:unix)%00%(authorname)%00%(authoremail)%00%(subject)%00%(symref)%00%(upstream)%00%(ahead-behind:HEAD)%00';
+
+/** Parses for-each-ref -z output lines. */
+export function parseForEachRef(text: string): RefInfo[] {
+  const out: RefInfo[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const p = line.split('\x00');
+    if (p.length < 3) continue;
+    const full = p[0];
+    let short = full;
+    for (const pre of ['refs/heads/', 'refs/tags/', 'refs/remotes/']) {
+      if (full.startsWith(pre)) { short = full.slice(pre.length); break; }
+    }
+    out.push({
+      fullRef: full, short, objectname: p[1] ?? '', peeled: p[2] ?? '', type: p[3] ?? '',
+      creatordate: Number(p[4] ?? 0), committerdate: Number(p[5] ?? 0),
+      authorName: p[6] ?? '', authorEmail: p[7] ?? '', subject: p[8] ?? '',
+      symref: p[9] ?? '', upstream: p[10] ?? '', aheadBehind: p[11] ?? '',
+    });
+  }
+  return out;
+}
+
+/** Lists refs matching a pattern (default all under refs/). */
+export async function listRefs(repo: Repo, pattern?: string): Promise<RefInfo[]> {
+  const args = ['for-each-ref', `--format=${FMT}`];
+  if (pattern) args.push(pattern);
+  const r = await runGit(targetOf(repo), args);
+  if (!r.ok) return [];
+  return parseForEachRef(r.text);
+}
+
+/** Local branches. */
+export async function listBranches(repo: Repo): Promise<RefInfo[]> {
+  return listRefs(repo, 'refs/heads');
+}
+/** Tags. */
+export async function listTags(repo: Repo): Promise<RefInfo[]> {
+  return listRefs(repo, 'refs/tags');
+}
+/** Remote-tracking branches. */
+export async function listRemotesRefs(repo: Repo): Promise<RefInfo[]> {
+  return listRefs(repo, 'refs/remotes');
+}
+
+/** Verifies a rev resolves to a commit; returns sha or null. */
+export async function verifyCommit(repo: Repo, rev: string): Promise<string | null> {
+  if (!rev || rev.includes('\n') || rev.includes('\0')) return null;
+  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`]);
+  return r.ok ? r.text.trim() : null;
+}
+
+/** Verifies a rev resolves to any object; returns sha or null. */
+export async function verifyObject(repo: Repo, rev: string): Promise<string | null> {
+  if (!rev || rev.includes('\n') || rev.includes('\0')) return null;
+  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${rev}^{object}`]);
+  return r.ok ? r.text.trim() : null;
+}
+
+/** HEAD state: branch name or detached sha, unborn flag. */
+export async function headInfo(repo: Repo): Promise<{ branch: string | null; sha: string | null; detached: boolean; unborn: boolean }> {
+  let head = '';
+  try { head = await Bun.file(join(repo.gitDir, 'HEAD')).text(); } catch { head = ''; }
+  head = head.trim();
+  if (head.startsWith('ref:')) {
+    const ref = head.slice(4).trim();
+    const branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+    const sha = await verifyCommit(repo, ref);
+    return { branch, sha, detached: false, unborn: sha === null };
+  }
+  if (/^[0-9a-f]{4,64}$/.test(head)) return { branch: null, sha: head, detached: true, unborn: false };
+  return { branch: null, sha: null, detached: false, unborn: true };
+}
+
+/** Default branch for a repo. */
+export async function defaultBranch(repo: Repo): Promise<string | null> {
+  const head = await headInfo(repo);
+  if (head.branch) return head.branch;
+  if (repo.isBare) {
+    const remotes = await listRemotesRefs(repo);
+    const remoteHead = remotes.find((r) => r.short.endsWith('/HEAD') && r.symref);
+    if (remoteHead) {
+      const target = remoteHead.symref.replace(/^refs\/remotes\//, '');
+      const parts = target.split('/');
+      if (parts.length > 1) return parts.slice(1).join('/');
+      return target;
+    }
+    const branches = await listBranches(repo);
+    for (const pref of ['main', 'master']) {
+      if (branches.some((b) => b.short === pref)) return pref;
+    }
+    return branches[0]?.short ?? null;
+  }
+  return null;
+}
+
+/** Ahead/behind counts between two revs via rev-list --left-right --count. */
+export async function aheadBehind(repo: Repo, left: string, right: string): Promise<{ ahead: number; behind: number }> {
+  const r = await runGit(targetOf(repo), ['rev-list', '--left-right', '--count', `${left}...${right}`]);
+  if (!r.ok) return { ahead: 0, behind: 0 };
+  const parts = r.text.trim().split(/\s+/);
+  return { ahead: Number(parts[0] ?? 0) || 0, behind: Number(parts[1] ?? 0) || 0 };
+}
+
+/** Refs whose storage path is shown in UI. */
+export async function refStoragePath(repo: Repo, fullRef: string): Promise<string> {
+  const loose = join(repo.commonDir ?? repo.gitDir, fullRef);
+  if (await pathExists(loose)) return loose;
+  return join(repo.commonDir ?? repo.gitDir, 'packed-refs');
+}
+
+/** Branches/tags containing a sha (capped). */
+export async function containingRefs(repo: Repo, sha: string, cap = 50): Promise<string[]> {
+  const out: string[] = [];
+  for (const pat of ['refs/heads', 'refs/tags']) {
+    const r = await runGit(targetOf(repo), ['for-each-ref', '--contains', sha, `--format=%(refname)`, pat]);
+    if (r.ok) {
+      for (const line of r.text.split('\n')) {
+        const t = line.trim();
+        if (t) { out.push(t); if (out.length >= cap) return out; }
+      }
+    }
+  }
+  return out;
+}
+
+/** True if sha is contained in any ref under pattern. */
+export async function isContained(repo: Repo, sha: string, pattern: string): Promise<boolean> {
+  const r = await runGit(targetOf(repo), ['for-each-ref', '--contains', sha, '--format=%(refname)', pattern]);
+  return r.ok && r.text.trim().length > 0;
+}
+
+/** All sharable ref short names (for longest-prefix resolution). */
+export function candidateRefNames(refs: RefInfo[]): string[] {
+  const names = new Set<string>();
+  for (const r of refs) {
+    names.add(r.short);
+    names.add(r.fullRef);
+  }
+  return [...names];
+}
+
+/**
+ * Pure longest-prefix ref resolution: given remaining path segments and
+ * candidate ref names, returns {ref, rest} for the longest matching join.
+ */
+export function splitRefPath(segments: string[], candidates: string[]): { ref: string; rest: string[] } | null {
+  if (segments.length === 0) return null;
+  const set = new Set(candidates);
+  for (let n = segments.length; n >= 1; n--) {
+    const cand = segments.slice(0, n).join('/');
+    if (set.has(cand)) return { ref: cand, rest: segments.slice(n) };
+    // short sha / HEAD handled by caller via verify
+  }
+  return null;
+}

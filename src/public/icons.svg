@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="i-repo" viewBox="0 0 16 16"><path fill="currentColor" d="M2 2h12v12H2z M4 4v8h8V4z"/></symbol>
+<symbol id="i-folder" viewBox="0 0 16 16"><path fill="currentColor" d="M1 3h5l2 2h7v8H1z"/></symbol>
+<symbol id="i-file" viewBox="0 0 16 16"><path fill="currentColor" d="M3 1h8l3 3v11H3z M6 4h5v1H6z M6 7h5v1H6z M6 10h5v1H6z"/></symbol>
+<symbol id="i-branch" viewBox="0 0 16 16"><path fill="currentColor" d="M5 2a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm8 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM7 5v3H5a3 3 0 0 0-3 3v1h2a1 1 0 0 1-1-1 1 1 0 0 1 1-1h2v5h2V5z"/></symbol>
+<symbol id="i-tag" viewBox="0 0 16 16"><path fill="currentColor" d="M2 2h6l6 6-6 6-6-6z M5 5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></symbol>
+<symbol id="i-copy" viewBox="0 0 16 16"><path fill="currentColor" d="M5 2h9v11h-2V4H5z M2 5h9v11H2z M4 7v7h5V7z"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 16 16"><path fill="currentColor" d="M2 5l6 6 6-6-1.5-1.5L8 8 3.5 3.5z"/></symbol>
+<symbol id="i-remote" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></symbol>
+<symbol id="i-shield" viewBox="0 0 16 16"><path fill="currentColor" d="M8 1l6 2v5c0 4-2.5 6.5-6 7-3.5-.5-6-3-6-7V3z"/></symbol>
+<symbol id="i-symlink" viewBox="0 0 16 16"><path fill="currentColor" d="M6 3L3 6l1.5 1.5L6 6v7h2V6l1.5 1.5L11 6z M10 13l3-3-1.5-1.5L10 10v-3H8v3l-1.5-1.5L5 10z" transform="rotate(45 8 8)"/></symbol>
+</svg>
