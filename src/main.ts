@@ -97,6 +97,7 @@ export async function startServer(state?: AppState): Promise<{ server: ReturnTyp
     server = Bun.serve({
       hostname: '127.0.0.1',
       port: st.config.port,
+      idleTimeout: 120,
       async fetch(req) {
         const resp = await handleRequest(st, req);
         if (req.method === 'HEAD') return new Response(null, { status: resp.status, headers: resp.headers });

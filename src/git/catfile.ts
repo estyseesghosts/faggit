@@ -16,8 +16,15 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
 
 /** Reads from pool stream until predicate satisfied; keeps leftover buffered. */
 async function readUntil(entry: PoolEntry, pred: (buf: Uint8Array) => boolean): Promise<Uint8Array> {
+  const deadline = Date.now() + 5000;
   while (!pred(entry.buffer)) {
-    const { done, value } = await entry.reader.read();
+    if (Date.now() > deadline) throw new Error('cat-file pool timeout');
+    const readPromise = entry.reader.read();
+    const remaining = Math.max(1, deadline - Date.now());
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      setTimeout(() => reject(new Error('cat-file pool timeout')), remaining);
+    });
+    const { done, value } = await Promise.race([readPromise, timeoutPromise]);
     if (done) throw new Error('cat-file pool EOF');
     entry.buffer = concatBytes(entry.buffer, value);
   }
@@ -65,7 +72,7 @@ export async function catFileContents(target: GitTarget, oid: string): Promise<U
   const entry = getPool(target);
   if (entry) {
     try {
-      const cmd = `contents ${oid}\n`;
+      const cmd = `contents ${oid}\x00`;
       entry.proc.stdin.write(new TextEncoder().encode(cmd));
       // With -z, response: "<oid> <type> <size>\0<contents>\0" ? batch-command -z uses NUL after header line? contents are followed by NUL.
       // Read header line terminated by \n or \0.

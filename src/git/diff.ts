@@ -131,7 +131,7 @@ async function buildFiles(
 /** Diff between two revs (commit vs parent, or range endpoints) via diff-tree. */
 export async function diffTree(repo: Repo, from: string, to: string, opts: DiffOpts): Promise<DiffFile[]> {
   const wflag = opts.whitespace ? ['-w'] : [];
-  const raw = await runGit(targetOf(repo), ['diff-tree', '-r', '-M', '-C', '--find-copies-harder=false', '--raw', '-z', ...wflag, from, to]);
+  const raw = await runGit(targetOf(repo), ['diff-tree', '-r', '-M', '-C', '--raw', '-z', ...wflag, from, to]);
   if (!raw.ok) return [];
   return buildFiles(repo, raw.text, async (oldPath) => {
     const pathArg = oldPath || '';
@@ -144,7 +144,7 @@ export async function diffTree(repo: Repo, from: string, to: string, opts: DiffO
 export async function diffCommit(repo: Repo, sha: string, opts: DiffOpts & { parent?: string | null }): Promise<DiffFile[]> {
   const parent = opts.parent ?? `${sha}^`;
   const wflag = opts.whitespace ? ['-w'] : [];
-  const rawArgs = ['diff-tree', '-r', '-M', '-C', '--find-copies-harder=false', '--raw', '-z', ...wflag];
+  const rawArgs = ['diff-tree', '-r', '-M', '-C', '--raw', '-z', ...wflag];
   // Root commit: diff-tree with --root.
   const isRootRange = parent === null;
   if (isRootRange) rawArgs.push('--root', sha);

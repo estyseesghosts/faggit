@@ -161,12 +161,13 @@ export async function homePage(state: AppState, params: URLSearchParams): Promis
   const view = params.get('view') ?? 'list';
   const emails = state.meEmails;
   // Summaries (progressive in spirit; computed now, cached).
-  const rows: Array<{ repo: Repo; summary: RepoSummary; remotes: number; remotesList: Awaited<ReturnType<typeof getRemotes>> }> = [];
-  for (const repo of state.repos) {
-    const summary = await repoSummary(state, repo);
-    const remotesList = await getRemotes(repo, state.config.hostMap);
-    rows.push({ repo, summary, remotes: remotesList.length, remotesList });
-  }
+  const rows: Array<{ repo: Repo; summary: RepoSummary; remotes: number; remotesList: Awaited<ReturnType<typeof getRemotes>> }> = await Promise.all(
+    state.repos.map(async (repo) => {
+      const summary = await repoSummary(state, repo);
+      const remotesList = await getRemotes(repo, state.config.hostMap);
+      return { repo, summary, remotes: remotesList.length, remotesList };
+    }),
+  );
   const isArchived = (repo: Repo): boolean => state.config.archived.some((g) => matchesIgnore(repo.name, repo.id, [g]));
   const mineSet = new Set(emails.map((e) => e.toLowerCase()));
   const filterRow = async (r: (typeof rows)[number]): Promise<boolean> => {
@@ -218,15 +219,11 @@ export async function homePage(state: AppState, params: URLSearchParams): Promis
   // Heatmap: commits by me across all repos last year.
   const heatDays = new Map<string, number>();
   if (mineSet.size > 0) {
-    for (const repo of state.repos) {
-      for (const email of mineSet) {
-        const commits = await listCommits(repo, { ref: '--all', limit: 10000, allRefs: true, author: email, since: '1.year.ago' });
-        for (const c of commits) {
-          const key = new Date(c.committerDate * 1000).toISOString().slice(0, 10);
-          heatDays.set(key, (heatDays.get(key) ?? 0) + 1);
-        }
-      }
-    }
+    const perRepo = await Promise.all(state.repos.flatMap((repo) => [...mineSet].map(async (email) => {
+      const commits = await listCommits(repo, { ref: '--all', limit: 10000, allRefs: true, author: email, since: '1.year.ago' });
+      return commits.map((c) => new Date(c.committerDate * 1000).toISOString().slice(0, 10));
+    })));
+    for (const days of perRepo) for (const key of days) heatDays.set(key, (heatDays.get(key) ?? 0) + 1);
   }
   const heat = heatDays.size > 0 ? html`<section class="heatmapwrap"><h2>Contributions in the last year</h2><div class="heat-scroll">${heatmapSvg(heatDays)}</div><p class="muted small">Days are links to the global activity feed for that date.</p></section>` : '';
   const filterLink = (f: string, label: string): ReturnType<typeof html> =>

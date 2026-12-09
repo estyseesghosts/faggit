@@ -75,6 +75,16 @@ function segmentsOf(url: URL): string[] {
   });
 }
 
+/** Rejects .git / dot-segment worktree paths with 400 (containment, §10.4). */
+function badWorktreePath(relPath: string): Response | null {
+  if (!relPath) return null;
+  const segs = relPath.split('/');
+  if (segs[0] === '.git' || segs.some((s) => s === '..' || s === '.')) {
+    return errorPage('Rejected path', 'Paths inside .git or with dot segments are not accessible in the working tree view.', 400);
+  }
+  return null;
+}
+
 /** Raw file bytes for a repo ref/path (streamed via exec for committed, disk for worktree). */
 async function rawBytes(state: AppState, repo: Repo, ref: string, relPath: string): Promise<{ kind: 'bytes'; bytes: Uint8Array; etag: string } | { kind: 'stream'; stream: ReadableStream<Uint8Array>; etag: string } | { kind: 'error'; status: number; message: string }> {
   if (ref === ':worktree') {
@@ -282,6 +292,7 @@ export async function handleRequest(state: AppState, req: Request): Promise<Resp
       case 'tree': {
         const resolved = await resolveRefPath(repo, afterView);
         if (!resolved) return notFound('Ref not found');
+        if (resolved.ref === ':worktree') { const bad = badWorktreePath(resolved.path); if (bad) return bad; }
         // If path resolves to a file, redirect to blob (common when ref is sha and path is file: resolveRefPath longest ref ensures path is file path).
         if (resolved.path && resolved.ref !== ':worktree') {
           const entry = await (await import('../git/tree')).treeEntryAt(repo, resolved.ref, resolved.path).catch(() => null);
@@ -299,6 +310,7 @@ export async function handleRequest(state: AppState, req: Request): Promise<Resp
       case 'blob': {
         const resolved = await resolveRefPath(repo, afterView);
         if (!resolved) return notFound('Ref not found');
+        if (resolved.ref === ':worktree') { const bad = badWorktreePath(resolved.path); if (bad) return bad; }
         return htmlResponse(await blobPage(state, repo, resolved.ref, resolved.path, url.searchParams));
       }
       case 'raw': {
@@ -318,6 +330,7 @@ export async function handleRequest(state: AppState, req: Request): Promise<Resp
       case 'blame': {
         const resolved = await resolveRefPath(repo, afterView);
         if (!resolved) return notFound('Ref not found');
+        if (resolved.ref === ':worktree') { const bad = badWorktreePath(resolved.path); if (bad) return bad; }
         return htmlResponse(await blamePage(state, repo, resolved.ref, resolved.path, url.searchParams));
       }
       case 'commits': {
