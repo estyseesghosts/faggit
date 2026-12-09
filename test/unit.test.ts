@@ -95,12 +95,14 @@ describe('stash/reflog parsers', () => {
 });
 
 describe('grep parser', () => {
-  test('heading format', () => {
-    const text = ['file.txt', '3:5:hello world', '7:1:another'].join('\x00') + '\x00';
-    const rows = parseGrepZ(text);
+  test('heading format (filename/line/col/text tokens)', () => {
+    const text = ['main:file.txt\n', '3', '5', 'hello world\n', 'file2.txt', '7', '1', 'another'].join('\x00');
+    const rows = parseGrepZ(text, 'main');
     expect(rows).toHaveLength(2);
     expect(rows[0].path).toBe('file.txt');
     expect(rows[0].line).toBe(3);
+    expect(rows[0].column).toBe(5);
+    expect(rows[1].text).toBe('another');
   });
 });
 

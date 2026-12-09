@@ -19,24 +19,45 @@ export interface GrepOptions {
   maxBytes?: number;
 }
 
-/** Parses git grep -z -n output (records: file NUL line:col:text NUL ...). */
-export function parseGrepZ(text: string): GrepMatch[] {
+/** Parses git grep -z -n --column --break --heading output.
+ * NUL-separated tokens. A new file heading arrives as "filename\n<line>"
+ * in one token (or a bare filename token), followed by column and text
+ * tokens. Subsequent matches in the same file are bare
+ * line/column/text triplets. Filenames may carry a "<rev>:" prefix.
+ */
+export function parseGrepZ(text: string, refPrefix?: string | null): GrepMatch[] {
   const out: GrepMatch[] = [];
   const toks = text.split('\x00');
-  // With --break/--heading -z: file\0line:col:text\0line:col:text\0file2...
-  // Without heading: file\0line:... is ambiguous. We call with heading and
-  // detect a bare token without colon as a new file heading.
+  const stripRef = (f: string): string => (refPrefix && f.startsWith(`${refPrefix}:`) ? f.slice(refPrefix.length + 1) : f);
   let curFile = '';
-  for (const tokRaw of toks) {
-    const tok = tokRaw.replace(/^\n+/, '');
-    if (!tok) continue;
-    const m = /^(\d+):(\d+):(.*)$/s.exec(tok);
-    if (m) {
-      out.push({ path: curFile, line: Number(m[1]), column: Number(m[2]), text: m[3] });
-    } else if (!tok.includes(':') || /^[^\d]/.test(tok)) {
-      // Could be a filename heading (no line prefix).
-      if (!/^\d/.test(tok)) curFile = tok;
+  let i = 0;
+  while (i < toks.length) {
+    const tok = toks[i];
+    if (!tok) { i++; continue; }
+    const nl = tok.lastIndexOf('\n');
+    const tail = nl >= 0 ? tok.slice(nl + 1) : '';
+    if (nl > 0 && /^\d+$/.test(tail)) {
+      curFile = stripRef(tok.slice(0, nl));
+      const colTok = toks[i + 1] ?? '';
+      const textTok = toks[i + 2] ?? '';
+      if (/^\d+$/.test(colTok)) {
+        out.push({ path: curFile, line: Number(tail), column: Number(colTok), text: textTok.replace(/\n$/, '') });
+        i += 3;
+      } else i++;
+      continue;
     }
+    if (/^\d+$/.test(tok) && curFile) {
+      const colTok = toks[i + 1] ?? '';
+      const textTok = toks[i + 2] ?? '';
+      if (/^\d+$/.test(colTok)) {
+        out.push({ path: curFile, line: Number(tok), column: Number(colTok), text: textTok.replace(/\n$/, '') });
+        i += 3;
+      } else i++;
+      continue;
+    }
+    // Bare filename heading (with or without trailing newline).
+    curFile = stripRef(tok.replace(/\n$/, ''));
+    i++;
   }
   return out;
 }
@@ -55,7 +76,7 @@ export async function runGrep(repo: Repo, opts: GrepOptions): Promise<{ matches:
   void opts.maxBytes;
   const r = await runGit(targetOf(repo), args, { timeoutMs: opts.timeoutMs ?? 5000, maxBytes: 16 * 1024 * 1024 });
   if (!r.ok && !r.text) return { matches: [], truncated: false };
-  let matches = parseGrepZ(r.text.replace(/\x00\x00/g, '\x00'));
+  let matches = parseGrepZ(r.text, opts.ref);
   let truncated = false;
   if (matches.length > 1000) { matches = matches.slice(0, 1000); truncated = true; }
   const files = new Set(matches.map((m) => m.path));

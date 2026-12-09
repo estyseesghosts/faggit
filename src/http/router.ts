@@ -242,25 +242,21 @@ export async function handleRequest(state: AppState, req: Request): Promise<Resp
     if (segs.length === 0) {
       return htmlResponse(await homePage(state, url.searchParams));
     }
-    // Repo resolution: longest prefix before "/-/" marker.
-    const dashIdx = segs.indexOf('-');
+    // Repo resolution: longest prefix that is a known repo id and is
+    // followed by end-of-path or the "-" view separator.
     let repo: Repo | undefined;
     let rest: string[] = [];
-    if (dashIdx >= 0) {
-      const repoId = segs.slice(0, dashIdx).join('/');
-      repo = state.byId.get(repoId);
-      rest = segs.slice(dashIdx + 1);
-    } else {
-      // Whole path is repo id (repo home).
-      const repoId = segs.join('/');
-      repo = state.byId.get(repoId);
-      if (repo) {
-        const def = await defaultBranch(repo);
-        const target = def ? `/${escapeRepoId(repo.id)}/-/tree/${def.split('/').map(encodeURIComponent).join('/')}/` : `/${escapeRepoId(repo.id)}/-/status`;
-        // For bare with no default, tree with HEAD may still render empty state; use tree/HEAD.
-        const fallback = `/${escapeRepoId(repo.id)}/-/tree/HEAD/`;
-        return redirect(def ? target : fallback);
-      }
+    for (let i = segs.length; i >= 1; i--) {
+      const cand = segs.slice(0, i).join('/');
+      const hit = state.byId.get(cand);
+      if (!hit) continue;
+      if (i === segs.length) { repo = hit; rest = []; break; }
+      if (segs[i] === '-') { repo = hit; rest = segs.slice(i + 1); break; }
+    }
+    if (repo && rest.length === 0 && segs.join('/') === repo.id) {
+      const def = await defaultBranch(repo);
+      const target = def ? `/${escapeRepoId(repo.id)}/-/tree/${def.split('/').map(encodeURIComponent).join('/')}/` : `/${escapeRepoId(repo.id)}/-/tree/HEAD/`;
+      return redirect(target);
     }
     if (!repo) return notFound('Repository not found');
     if (rest.length === 0) {

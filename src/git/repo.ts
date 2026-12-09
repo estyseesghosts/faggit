@@ -17,7 +17,7 @@ export function shortenHome(abs: string): string {
 
 /** Escapes a repo id for URLs (segments separated by /). */
 export function escapeRepoId(id: string): string {
-  return id.split('/').map((s) => encodeURIComponent(s)).join('/');
+  return id.split('/').map((s) => (s === '-' ? '%2D' : encodeURIComponent(s))).join('/');
 }
 
 /** MD5-ish stable hash (FNV) for fingerprints. */

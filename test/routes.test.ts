@@ -104,7 +104,7 @@ describe('route smoke', () => {
       ['/alpha/-/tree/%3Aworktree/', 'Working'],
       ['/alpha/-/blob/%3Aworktree/src/core.ts', '42'],
       ['/alpha/-/compare/main...feature/a/b', 'ahead'],
-      ['/alpha/-/search?q=answer&ref=main', 'answer'],
+      ['/alpha/-/search?q=answer&ref=main', 'matches in'],
       ['/alpha/-/insights/languages', 'TypeScript'],
       ['/alpha/-/insights/contributors', 'Ada'],
       ['/_/search?q=alpha', 'alpha'],

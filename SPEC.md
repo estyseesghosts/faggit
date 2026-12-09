@@ -755,6 +755,6 @@ Languages (attrs + heuristics) · Home derived fields (description/license/topic
 
 ## 20. Open items (decide during build, record here)
 
-- Identicon style (deterministic 5×5 grid SVG is the default).
-- Whether `/_/rescan` also clears object caches (default: no).
-- Exact linguist subset size for `languages.json` (target ≈ 150 languages).
+- Identicon style: deterministic 5×5 grid SVG from email hash (chosen; see `avatar` in `src/render/components/common.ts`).
+- `/_/rescan`: does **not** clear object caches (chosen; object-keyed entries stay valid by sha).
+- `languages.json`: 162 entries including the `__filenames__` map (chosen; extension/filename → `{name, color}`, linguist subset, MIT).
