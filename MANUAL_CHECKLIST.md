@@ -1,10 +1,9 @@
 # Manual checklist (Definition of Done) — recorded run
 
 Date: 2026-12-09 · Server: `bun run src/main.ts --root /tmp/gitshelf-fixtures/root --port 17943 --cache-dir /tmp/opencode/gitshelf-warm`
-Fixtures: `test/fixtures/build.sh` output (17 repos discovered). Method: HTTP-level
-verification with `curl` (unavailable-GUI environment), plus static-asset and
-byte-level checks of the served JS/CSS. Items that need a real browser are
-marked accordingly — no screenshots were taken.
+Fixtures: `test/fixtures/build.sh` output (17 repos discovered). Method: first an HTTP-level pass with `curl`, then a real headless-Chromium
+pass (Playwright, script in `test/manual/browser-check.mjs`) with
+screenshots, real clicks, and clipboard read-back.
 
 ## Warm disk cache (§14)
 
@@ -28,37 +27,81 @@ Plain `curl` responses (no JS executed) verified:
 - [x] Commits list contains subjects/grouping.
 - [x] Lazy fragments degrade to “Load …” links (`data-frag` placeholders).
 
-## JS enabled (static verification; no GUI browser in this environment)
+## JS enabled — real headless Chromium (Playwright)
 
-- [x] `/_/static/app.js` (11,321 B), `hljs.js` (167,932 B), `app.css`,
-  `hljs.css`, `icons.svg` all served 200 with ETag/cache headers.
-- [x] Served `app.js` re-parses/re-builds cleanly with `bun build`.
-- [x] `app.js` contains the `[data-copy]` handler and theme persistence
-  (`gitshelf-theme` localStorage key).
-- [ ] Visual in-browser rendering (highlighting paint, finder modal,
-  split-diff toggle) — **not** screenshot-verified; no browser available here.
+Reproducible script: `test/manual/browser-check.mjs` (Playwright is a
+dev-only dependency; browsers fetched with `bunx playwright install chromium`).
+Run: `GS_BASE=http://127.0.0.1:17943 bun test/manual/browser-check.mjs`
+against a fixture server. Final run: **39/39 PASS, 0 fail**, no page errors.
 
-## Themes (light/dark)
+- [x] Every alpha tab browsed in-browser (12 tabs, all HTTP 200):
+  Code, Commits, Branches, Tags, Stashes, Worktrees, Nested, Insights,
+  Status, Reflog, Search, About.
+- [x] Lazy last-commit fragment loads (rows appear in `.fragwrap`).
+- [x] Browser syntax highlighting: 5 hljs spans injected in the blob code view.
+- [x] Diff highlighting: 133 spans injected on the initial commit.
+- [x] Diff “viewed” checkbox persists across reload (localStorage).
+- [x] File finder (`t`): modal opens, fuzzy match finds `src/core.ts`,
+  Enter navigates to the blob page.
+- [x] JS-disabled context in the same browser: tree content renders and
+  the fragment “Load” link is present.
 
-- [x] Light palette is the default `:root` (`--bg:#ffffff`).
-- [x] Dark palette via `@media (prefers-color-scheme: dark)` (`--bg:#0d1117`)
-  and via `html[data-theme="dark"]` / `[data-theme="light"]` overrides.
-- [x] Theme toggle button present in the top bar; choice persisted by client JS.
-- [ ] Side-by-side visual comparison — not possible without a browser here.
+Screenshots (1400×900, outside the repo at `/tmp/opencode/shots/`):
 
-## Copy paths (every path type, `data-copy` targets found in served HTML)
+| File | sha256 (first 16) |
+|---|---|
+| light-tree.png | 57a0b9458dc59f30 |
+| light-tree-frag.png | 0d1dabc0ad789591 |
+| light-blob.png | 62c14a36081b08c8 |
+| finder.png | d155de7d7ea3a177 |
+| dark-tree.png | 8f6dc4792d7702bc |
+| dark-blob.png | bfd33feac831a062 |
+| commit-diff.png | c4ff501b8b4e4d0a |
+| nojs-tree.png | 5bb42a4c582e8236 |
 
-- [x] Home: root path + every repo worktree path.
-- [x] Repo tree PathBar: worktree path, git dir, clone command; latest-commit sha.
-- [x] Blob PathBar: absolute file path, blob oid, object location
-  (`loose: /tmp/.../alpha/.git/objects/8d/1135...`).
-- [x] Commit page: `git -C /tmp/.../alpha show c7d41007...`.
-- [x] Branches: ref-storage paths (loose/packed) + linked-worktree paths.
-- [x] Stashes: `git -C /tmp/.../alpha stash show -p stash@{0}`.
-- [x] Worktrees tab: every worktree absolute path (incl. outside-root worktree).
-- [x] About: worktree and git-dir paths.
-- [ ] Actual clipboard write — client JS only; `navigator.clipboard` path is
-  code-reviewed and served, not click-tested without a browser.
+## Themes (light/dark) — in-browser
+
+- [x] Light is the default (`--bg:#ffffff`); dark via
+  `prefers-color-scheme` and `[data-theme]` overrides (`--bg:#0d1117`).
+- [x] Clicking the theme toggle sets `html[data-theme="dark"]`,
+  persists in `localStorage` (`gitshelf-theme=dark`) and survives reload.
+- [x] Dark screenshots taken (tree + blob; body background `rgb(13,17,23)`);
+  returned to light with a second toggle click.
+
+## Copy paths — clicked in Chromium, clipboard read back (11/11 exact)
+
+Clipboard permissions granted to the test context; each control was really
+clicked and `navigator.clipboard.readText()` compared byte-for-byte:
+
+- [x] Home root path → `/tmp/gitshelf-fixtures/root`
+- [x] Home repo worktree path → `/tmp/gitshelf-fixtures/root/alpha`
+- [x] Tree PathBar worktree → `/tmp/gitshelf-fixtures/root/alpha`
+- [x] Tree PathBar git dir → `/tmp/gitshelf-fixtures/root/alpha/.git`
+- [x] Blob file path → `/tmp/gitshelf-fixtures/root/alpha/src/core.ts`
+- [x] Blob object location →
+  `loose: /tmp/gitshelf-fixtures/root/alpha/.git/objects/8d/11354e77...`
+- [x] Blob “Copy contents” → `export const answer: number = 42;\n`
+- [x] Commit show command →
+  `git -C /tmp/gitshelf-fixtures/root/alpha show c7d41007ca870388b46c60d0579cc29a2ee62bdc`
+- [x] Stash show command →
+  `git -C /tmp/gitshelf-fixtures/root/alpha stash show -p stash@{0}`
+- [x] Branch ref storage → `/tmp/gitshelf-fixtures/root/alpha/.git/refs/heads/main`
+- [x] Worktrees tab → `/tmp/gitshelf-fixtures/root/alpha-wt`
+
+## Bugs found by the browser run (fixed)
+
+1. `hljs.js` was built as ESM (`export{...}`), which a classic `<script>`
+   rejects (`Unexpected token 'export'`, `window.hljs` never set).
+   Fixed: `hljs-entry.ts` has no exports and both client bundles are built
+   with `format: 'iife'`.
+2. Code/blame/diff JSON payloads were HTML-escaped inside
+   `<script type="application/json">`; script data is not entity-decoded,
+   so `JSON.parse` silently failed and highlighting never ran.
+   Fixed: payloads are raw JSON with `<` encoded as `\u003c`.
+3. Root-commit diffs rendered 0 files: `opts.parent ?? \`${sha}^\``
+   turned the explicit `null` (root) sentinel back into a nonexistent rev.
+   Fixed: only `undefined` defaults to the first-parent rev
+   (initial commit now shows its 18 files).
 
 ## `:worktree` reflects edits within 2 s
 
