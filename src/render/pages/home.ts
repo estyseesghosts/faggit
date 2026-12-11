@@ -183,7 +183,6 @@ interface HomeToolbarInput {
 
 /** Inputs for renderRepoList. */
 interface RepoListInput {
-  state: AppState;
   filtered: HomeRow[];
   view: string;
   sortFn: (a: HomeRow, b: HomeRow) => number;
@@ -344,32 +343,25 @@ function renderHomeToolbar({ filter, q, sort, view }: HomeToolbarInput): ReturnT
 }
 
 /** One repo table row (compact or full layout). */
-function renderRepoRow(state: AppState, r: HomeRow, view: string, indent = 0): ReturnType<typeof html> {
+function renderRepoRow(r: HomeRow, view: string, indent = 0): ReturnType<typeof html> {
   const { repo, summary } = r;
   const href = repo.hasDashSegment ? `/_/repo?path=${encodeURIComponent(repo.worktreePath ?? repo.gitDir)}` : `/${escapeRepoId(repo.id)}`;
   const pathDisplay = shortenHome(repo.worktreePath ?? repo.gitDir);
-  const children = repo.children;
-  const childCount = children.length;
-  const disclosure = childCount > 0 ? html`<details class="groupdisclosure"><summary>${childCount} related (${children.map((c) => state.byId.get(c)?.relation ?? 'nested').filter((v, i, a) => a.indexOf(v) === i).join(', ')})</summary></details>` : '';
   if (view === 'compact') {
-    return html`<tr class="reporow compact-row"><td>${kindBadges(repo)} <a href="${href}"><strong>${escapeRepoId(repo.id)}</strong></a></td><td>${summary.language ?? '—'}</td><td>${summary.updated ? `<time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : '—'}</td><td><code>${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td></tr>`;
+    return html`<tr class="reporow compact-row"><td>${kindBadges(repo)} <a href="${href}"><strong>${escapeRepoId(repo.id)}</strong></a></td><td>${summary.language ?? '—'}</td><td>${summary.updated ? html`<time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : '—'}</td><td><code>${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td></tr>`;
   }
   return html`<tr class="reporow" data-repo-row="${escapeRepoId(repo.id)}">
 <td class="reponame ${indent ? 'indent' : ''}">
-${childCount > 0 ? html`<details class="grouptoggle"><summary title="Toggle related repositories">▸ ${childCount} related</summary></details>` : ''}
 <a href="${href}"><strong>${repo.name}</strong></a> <span class="muted">/ ${repo.id}</span> ${kindBadges(repo)}
 <div class="small muted">${remoteBadges(r.remotesList)}</div>
 ${summary.description ? html`<div class="repodesc">${summary.description}</div>` : ''}
 ${summary.topics.length ? html`<div class="topics">${summary.topics.map((t) => html`<span class="chip">${t}</span>`)}</div>` : ''}
-${disclosure}
 </td>
 <td class="small muted">
-${summary.language ? html`<span class="langdotwrap"><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${summary.languageColor ?? '#999'}"/></svg> ${summary.language}</span> · ` : ''}
-${summary.license ? html`${summary.license} · ` : ''}
-${summary.branchCount} branches · ${summary.tagCount} tags
-${summary.dirty ? html`<br><span class="dirtydot">● ${summary.dirty} changed</span>` : ''}
-${summary.ahead || summary.behind ? html` · ↑${summary.ahead} ↓${summary.behind}` : ''}
-${summary.updated ? html`<br>Updated <time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : ''}
+${summary.language || summary.license ? html`<div class="metaline">${summary.language ? html`<span class="langdotwrap"><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${summary.languageColor ?? '#999'}"/></svg> ${summary.language}</span>` : ''}${summary.language && summary.license ? ' · ' : ''}${summary.license ?? ''}</div>` : ''}
+<div class="metaline">${summary.branchCount} branches · ${summary.tagCount} tags</div>
+${summary.dirty || summary.ahead || summary.behind ? html`<div class="metaline">${summary.dirty ? html`<span class="dirtydot">● ${summary.dirty} changed</span>` : ''}${summary.ahead || summary.behind ? html` · ↑${summary.ahead} ↓${summary.behind}` : ''}</div>` : ''}
+${summary.updated ? html`<div class="metaline">Updated <time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time></div>` : ''}
 </td>
 <td class="small"><code title="${repo.worktreePath ?? repo.gitDir}">${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td>
 <td class="sparkcell">${sparkline(summary.spark, repo.id)}</td>
@@ -377,7 +369,7 @@ ${summary.updated ? html`<br>Updated <time datetime="${new Date(summary.updated 
 }
 
 /** Repo table/list body: grouped by folder, or parents before their children. */
-function renderRepoList({ state, filtered, view, sortFn }: RepoListInput): ReturnType<typeof html> {
+function renderRepoList({ filtered, view, sortFn }: RepoListInput): ReturnType<typeof html> {
   const listHead = view === 'compact'
     ? html`<thead><tr><th>Repository</th><th>Language</th><th>Updated</th><th>Path</th></tr></thead>`
     : html`<thead><tr><th>Repository</th><th>Details</th><th>Path</th><th>Activity, 52 weeks</th></tr></thead>`;
@@ -389,7 +381,7 @@ function renderRepoList({ state, filtered, view, sortFn }: RepoListInput): Retur
       const list = byFolder.get(folder) ?? []; list.push(r); byFolder.set(folder, list);
     }
     const sections = [...byFolder.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([folder, list]) =>
-      html`<details open class="foldergroup"><summary><strong>${folder}</strong> <span class="muted">(${list.length})</span></summary><table class="repotable">${listHead}<tbody>${list.map((r) => renderRepoRow(state, r, view))}</tbody></table></details>`);
+      html`<details open class="foldergroup"><summary><strong>${folder}</strong> <span class="muted">(${list.length})</span></summary><table class="repotable list">${listHead}<tbody>${list.map((r) => renderRepoRow(r, view))}</tbody></table></details>`);
     listBody = html`<div>${sections}</div>`;
   } else {
     const roots = filtered.filter((r) => !r.repo.parentId || !filtered.some((x) => x.repo.id === r.repo.parentId));
@@ -405,9 +397,9 @@ function renderRepoList({ state, filtered, view, sortFn }: RepoListInput): Retur
     for (const r of filtered) if (!visited.has(r.repo.id)) ordered.push(r);
     const tableRows = ordered.map((r) => {
       const depth = r.repo.parentId && ordered.some((x) => x.repo.id === r.repo.parentId) ? 1 : 0;
-      return renderRepoRow(state, r, view, depth);
+      return renderRepoRow(r, view, depth);
     });
-    listBody = html`<table class="repotable">${listHead}<tbody>${tableRows}</tbody></table>`;
+    listBody = html`<table class="repotable ${view === 'compact' ? 'compact' : 'list'}">${listHead}<tbody>${tableRows}</tbody></table>`;
     if (filtered.length === 0) listBody = html`<div class="box muted">No repositories match.</div>${listBody}`;
   }
   return listBody;
@@ -441,7 +433,7 @@ export async function homePage(state: AppState, params: URLSearchParams): Promis
   const heat = heatmapSection(heatDays);
   const filters = renderHomeFilters({ state, rows, filter, q, sort, view, mineRepoIds });
   const toolbar = renderHomeToolbar({ filter, q, sort, view });
-  const listBody = renderRepoList({ state, filtered, view, sortFn });
+  const listBody = renderRepoList({ filtered, view, sortFn });
   const body = html`
 ${renderHomeHeader(state)}
 ${heat}
