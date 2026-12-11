@@ -1,6 +1,6 @@
 /** Blame porcelain parsing. */
 import type { Repo } from '../context';
-import { runGit } from './exec';
+import { assertSafeRev, runGit } from './exec';
 import { targetOf } from './repo';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -20,15 +20,21 @@ export interface BlameLine {
   boundary: boolean;
 }
 
+/** Runtime guard: only a block with a sha and finite line numbers is complete. */
+function isCompleteBlameLine(cur: Partial<BlameLine> | null): cur is BlameLine {
+  return cur !== null && typeof cur.sha === 'string' && cur.sha.length > 0 &&
+    Number.isFinite(cur.origLine) && Number.isFinite(cur.finalLine) && Number.isFinite(cur.authorTime);
+}
+
 /** Parses git blame --porcelain output. */
 export function parseBlame(text: string): BlameLine[] {
   const out: BlameLine[] = [];
   const lines = text.split('\n');
   let cur: Partial<BlameLine> | null = null;
   for (const line of lines) {
-    const m = /^([0-9a-f]{40}) (\d+) (\d+)( \d+)?$/.exec(line);
+    const m = /^([0-9a-f]{40,64}) (\d+) (\d+)( \d+)?$/.exec(line);
     if (m) {
-      if (cur && cur.sha !== undefined) out.push(cur as BlameLine);
+      if (isCompleteBlameLine(cur)) out.push(cur);
       cur = { sha: m[1], origLine: Number(m[2]), finalLine: Number(m[3]), author: '', authorEmail: '', authorTime: 0, summary: '', previous: '', filename: '', content: '', boundary: false };
       continue;
     }
@@ -40,7 +46,7 @@ export function parseBlame(text: string): BlameLine[] {
     switch (key) {
       case 'author': cur.author = val; break;
       case 'author-mail': cur.authorEmail = val.replace(/^<|>$/g, ''); break;
-      case 'author-time': cur.authorTime = Number(val); break;
+      case 'author-time': { const t = Number(val); if (Number.isFinite(t)) cur.authorTime = t; break; }
       case 'summary': cur.summary = val; break;
       case 'previous': cur.previous = val; break;
       case 'filename': cur.filename = val; break;
@@ -48,7 +54,7 @@ export function parseBlame(text: string): BlameLine[] {
       default: break;
     }
   }
-  if (cur && cur.sha !== undefined) out.push(cur as BlameLine);
+  if (isCompleteBlameLine(cur)) out.push(cur);
   return out;
 }
 
@@ -59,7 +65,15 @@ export async function blame(repo: Repo, ref: string | null, relPath: string, ign
     const p = join(repo.worktreePath, '.git-blame-ignore-revs');
     try { await readFile(p, 'utf8'); args.push('--ignore-revs-file', '.git-blame-ignore-revs'); } catch { /* absent */ }
   }
-  if (ref) args.push(ref);
+  // Note: git blame rejects --end-of-options before the rev (verified:
+  // "bad revision '<path>'"), so assertSafeRev is the protection here.
+  if (ref) {
+    try {
+      args.push(assertSafeRev(ref));
+    } catch {
+      return [];
+    }
+  }
   args.push('--', relPath);
   const r = await runGit(targetOf(repo), args, { timeoutMs: 30000, maxBytes: 64 * 1024 * 1024 });
   if (!r.ok) return [];

@@ -1,17 +1,32 @@
 /** Code view table + embedded JSON source for browser highlighting. */
-import { html, raw, escapeHtml } from '../html';
+import { html, scriptJson, type Html } from '../html';
+
+/**
+ * One code-table row: optional gutter cell, line-number anchor cell, and
+ * the (escaped) code cell the client highlighter fills via `data-line`.
+ * Shared by the code and blame views so their markup cannot drift apart.
+ */
+export function codeTableRow(
+  lineNo: number, text: string,
+  opts: { rowClass?: string; gutter?: Html } = {},
+): Html {
+  return html`<tr class="${opts.rowClass ?? 'coderow'}" id="L${lineNo}">
+${opts.gutter ?? ''}<td class="lineno"><a href="#L${lineNo}"
+data-line-link="${lineNo}">${lineNo}</a></td>
+<td class="linecode" data-line="${lineNo}">${text || ' '}</td></tr>`;
+}
 
 /** Renders lines as a table with line-number anchors. */
-export function codeView(text: string, lang: string): ReturnType<typeof html> {
+export function codeView(text: string, lang: string): Html {
   const lines = text.split('\n');
-  // Trailing newline produces a final empty line; keep it trimmed for display count parity with editors.
-  const displayLines = lines.length > 1 && lines[lines.length - 1] === '' ? lines.slice(0, -1) : lines;
-  const rows = displayLines.map((line, i) => {
-    const n = i + 1;
-    return raw(`<tr class="coderow" id="L${n}"><td class="lineno"><a href="#L${n}" data-line-link="${n}">${n}</a></td><td class="linecode" data-line="${n}">${escapeHtml(line) || ' '}</td></tr>`);
-  });
-  // Script-JSON payload: never HTML-escape (script data is not entity-decoded); encode < as \u003c instead.
-  // Script-JSON payload: do not HTML-escape (script data is not entity-decoded); encode '<' as \u003c.
-  const json = JSON.stringify({ text, lang }).replace(/</g, '\u003c');
-  return html`<div class="codeview" data-lang="${lang}"><table class="codetable"><tbody>${rows}</tbody></table><script type="application/json" id="code-src">${raw(json)}</script></div>`;
+  // A trailing newline produces a final empty line; drop it so the
+  // displayed line count matches what editors show.
+  const displayLines = lines.length > 1 && lines[lines.length - 1] === ''
+    ? lines.slice(0, -1)
+    : lines;
+  const rows = displayLines.map((line, i) => codeTableRow(i + 1, line));
+  return html`<div class="codeview" data-lang="${lang}"><table class="codetable">
+<thead><tr><th scope="col">Line</th><th scope="col">Code</th></tr></thead>
+<tbody>${rows}</tbody></table>
+<script type="application/json" id="code-src">${scriptJson({ text, lang })}</script></div>`;
 }

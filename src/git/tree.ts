@@ -2,7 +2,7 @@
 import { lstat, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Repo } from '../context';
-import { runGit } from './exec';
+import { assertSafeRev, runGit } from './exec';
 import { targetOf } from './repo';
 import { validateWorktreePath } from '../fs/worktree';
 
@@ -38,42 +38,53 @@ export function parseLsTree(text: string): TreeEntry[] {
   return out;
 }
 
+/** Validates a caller-supplied rev, returning null when it is unsafe. */
+function safeRev(ref: string): string | null {
+  try {
+    return assertSafeRev(ref);
+  } catch {
+    return null;
+  }
+}
+
 /** Lists a tree at ref:path. */
 export async function listTree(repo: Repo, ref: string, path: string): Promise<TreeEntry[]> {
-  const spec = path ? `${ref}:${path}` : ref;
-  const r = await runGit(targetOf(repo), ['ls-tree', '-z', '-l', spec]);
+  const safeRef = safeRev(ref);
+  if (safeRef === null) return [];
+  const spec = path ? `${safeRef}:${path}` : safeRef;
+  const r = await runGit(targetOf(repo), ['ls-tree', '-z', '-l', '--end-of-options', spec]);
   if (!r.ok) return [];
-  const entries = parseLsTree(r.text);
-  return entries;
+  return parseLsTree(r.text);
 }
 
 /** Lists all files recursively at ref (for finder/languages). */
 export async function listAllFiles(repo: Repo, ref: string): Promise<TreeEntry[]> {
-  const r = await runGit(targetOf(repo), ['ls-tree', '-r', '-z', '-l', ref]);
+  const safeRef = safeRev(ref);
+  if (safeRef === null) return [];
+  const r = await runGit(targetOf(repo), ['ls-tree', '-r', '-z', '-l', '--end-of-options', safeRef]);
   if (!r.ok) return [];
   return parseLsTree(r.text);
 }
 
 /** Entry type/mode/oid at ref:path (single ls-tree). */
 export async function treeEntryAt(repo: Repo, ref: string, path: string): Promise<TreeEntry | null> {
-  const spec = `${ref}:${path}`;
-  const r = await runGit(targetOf(repo), ['ls-tree', '-z', '-l', spec]);
+  const safeRef = safeRev(ref);
+  if (safeRef === null) return null;
+  // Pass path separately rather than as `ref:path`: ls-tree on `ref:<file>`
+  // fails ("not a tree object") and on `ref:<dir>` lists the dir's first
+  // child instead of the dir entry itself.
+  const r = await runGit(targetOf(repo), ['ls-tree', '-z', '-l', '--end-of-options', safeRef, path]);
   if (!r.ok) return null;
   const entries = parseLsTree(r.text);
   return entries[0] ?? null;
-}
-
-/** Names under a ref (short). */
-export async function listTreeNames(repo: Repo, ref: string, path: string): Promise<string[]> {
-  const entries = await listTree(repo, ref, path);
-  return entries.map((e) => e.name);
 }
 
 /** Worktree listing: union of tracked, untracked (, ignored). */
 export async function listWorktreeTree(
   repo: Repo, dirPath: string, includeIgnored: boolean,
 ): Promise<Array<TreeEntry & { state: string; deleted: boolean }>> {
-  if (!repo.worktreePath) return [];
+  const worktreePath = repo.worktreePath;
+  if (!worktreePath) return [];
   const specs: string[][] = [
     ['ls-files', '-z', '--cached', '--', dirPath || '.'],
     ['ls-files', '-z', '--others', '--exclude-standard', '--', dirPath || '.'],
@@ -84,8 +95,11 @@ export async function listWorktreeTree(
   const ignored = new Set<string>();
   const sets = [tracked, untracked, ignored];
   for (let i = 0; i < specs.length; i++) {
-    const r = await runGit(targetOf(repo), specs[i]);
-    if (r.ok) for (const p of r.text.split('\x00')) if (p) sets[i].add(p);
+    const specArgs = specs[i];
+    const set = sets[i];
+    if (!specArgs || !set) continue;
+    const r = await runGit(targetOf(repo), specArgs);
+    if (r.ok) for (const p of r.text.split('\x00')) if (p) set.add(p);
   }
   const children = new Map<string, TreeEntry & { state: string; deleted: boolean }>();
   const prefix = dirPath ? `${dirPath.replace(/\/$/, '')}/` : '';
@@ -97,13 +111,12 @@ export async function listWorktreeTree(
     const childPath = prefix ? `${prefix}${first}` : first;
     const isDirEntry = rel.includes('/');
     if (children.has(childPath)) return;
-    const abs = join(repo.worktreePath as string, childPath);
-    let size = -1; let mtime = 0; let type: TreeEntry['type'] = 'file'; let target = '';
+    const abs = join(worktreePath, childPath);
+    let size = -1; let type: TreeEntry['type'] = 'file'; let target = '';
     let deleted = false;
     try {
       const st = await lstat(abs);
       size = st.isFile() ? st.size : -1;
-      mtime = st.mtimeMs;
       if (st.isDirectory()) type = 'dir';
       else if (st.isSymbolicLink()) { type = 'symlink'; try { target = await readlink(abs); } catch { target = ''; } }
       if (st.isFile() && (st.mode & 0o111) !== 0) type = 'exec';
@@ -111,7 +124,6 @@ export async function listWorktreeTree(
       deleted = true;
       type = isDirEntry ? 'dir' : 'file';
     }
-    void mtime;
     children.set(childPath, {
       name: first, path: childPath, type, mode: '', oid: '', size, target,
       state: deleted ? 'deleted' : state, deleted,

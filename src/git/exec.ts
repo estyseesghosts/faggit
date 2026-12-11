@@ -24,6 +24,27 @@ export interface ExecResult {
   stdout: Uint8Array;
   stderr: string;
   text: string;
+  /** True when stdout was cut off at the byte cap (output is partial). */
+  truncated: boolean;
+  /** True when the invocation was killed for exceeding the timeout. */
+  timedOut: boolean;
+}
+
+/** Maximum stderr kept in an ExecResult (the rest is drained and dropped). */
+const STDERR_CAP_BYTES = 1024 * 1024;
+
+/** Default byte cap for runGitStream output. */
+const STREAM_MAX_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * Validates a user-influenced revision argument: rejects empty strings,
+ * leading '-' (flag injection) and control characters. Returns the rev.
+ */
+export function assertSafeRev(rev: string): string {
+  if (!rev || rev.startsWith('-') || /[\u0000-\u001f\u007f]/.test(rev)) {
+    throw new ReadOnlyViolation('Unsafe revision argument');
+  }
+  return rev;
 }
 
 const ALLOWED = new Set([
@@ -47,9 +68,8 @@ const GLOBAL_PREFIX = [
 let globalLimit = 8;
 let perRepoLimit = 4;
 const runningGlobal = { n: 0 };
-const waiters: Array<() => void> = [];
+const waiters: Array<{ key: string; resolve: () => void }> = [];
 const perRepoRunning = new Map<string, number>();
-const perRepoWaiters = new Map<string, Array<() => void>>();
 let defaultTimeoutMs = 10000;
 
 /** Configures executor limits (called once at startup). */
@@ -62,7 +82,7 @@ export function configureExec(opts: { globalConcurrency: number; perRepoConcurre
 async function acquire(key: string): Promise<void> {
   while (runningGlobal.n >= globalLimit || (perRepoRunning.get(key) ?? 0) >= perRepoLimit) {
     await new Promise<void>((resolve) => {
-      waiters.push(resolve);
+      waiters.push({ key, resolve });
     });
   }
   runningGlobal.n++;
@@ -72,10 +92,15 @@ async function acquire(key: string): Promise<void> {
 function release(key: string): void {
   runningGlobal.n = Math.max(0, runningGlobal.n - 1);
   perRepoRunning.set(key, Math.max(0, (perRepoRunning.get(key) ?? 1) - 1));
-  const w = waiters.shift();
-  if (w) w();
-  const pw = perRepoWaiters.get(key);
-  if (pw && pw.length > 0) { const f = pw.shift(); if (f) f(); }
+  // Wake the first waiter whose repo has a free per-repo slot (the global
+  // slot just freed guarantees runningGlobal.n < globalLimit unless the
+  // limit is zero, in which case no waiter may proceed anyway).
+  if (runningGlobal.n >= globalLimit) return;
+  const idx = waiters.findIndex((w) => (perRepoRunning.get(w.key) ?? 0) < perRepoLimit);
+  if (idx >= 0) {
+    const [w] = waiters.splice(idx, 1);
+    w.resolve();
+  }
 }
 
 /** Sanitized environment for git child processes. */
@@ -121,6 +146,26 @@ export function validateGitArgs(args: string[]): void {
     return;
   }
   if (!ALLOWED.has(sub)) throw new ReadOnlyViolation(`Forbidden git subcommand: ${sub}`);
+  // Global denylist: options that can execute code or write files, plus
+  // control characters anywhere. Scanning stops at '--' (pathspecs after it
+  // are not options), and callers pass pattern values attached (e.g.
+  // '-epattern') so legitimate values starting with '-' are not mistaken
+  // for flags.
+  const DANGEROUS_LONG = new Set(['--open-files-in-pager', '--upload-pack', '--exec', '--output', '--config']);
+  for (const a of args.slice(1)) {
+    if (a === '--') break;
+    if (a.includes('\u0000') || a.includes('\n') || a.includes('\r')) {
+      throw new ReadOnlyViolation('Forbidden control character in git argument');
+    }
+    const eq = a.indexOf('=');
+    const name = eq >= 0 ? a.slice(0, eq) : a;
+    if (DANGEROUS_LONG.has(name)) {
+      throw new ReadOnlyViolation(`Forbidden git option: ${name}`);
+    }
+    if (a.startsWith('-O')) {
+      throw new ReadOnlyViolation('Forbidden git option: -O');
+    }
+  }
   // Per-subcommand denylists.
   const has = (f: string): boolean => args.includes(f);
   const hasPrefix = (p: string): boolean => args.some((a) => a.startsWith(p));
@@ -129,9 +174,6 @@ export function validateGitArgs(args: string[]): void {
   }
   if ((sub === 'diff' || sub === 'log' || sub === 'show' || sub === 'diff-tree') && hasPrefix('--output')) {
     throw new ReadOnlyViolation(`${sub} --output forbidden`);
-  }
-  if (sub === 'format-patch' && hasPrefix('--output')) {
-    throw new ReadOnlyViolation('format-patch --output forbidden');
   }
   if (sub === 'archive' && (has('-o') || hasPrefix('--output') || hasPrefix('--remote'))) {
     throw new ReadOnlyViolation('archive output/remote forbidden');
@@ -171,6 +213,8 @@ export async function runGit(target: GitTarget, args: string[], opts: ExecOption
   const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
   const maxBytes = opts.maxBytes ?? 64 * 1024 * 1024;
   await acquire(target.gitDir);
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const proc = Bun.spawn(argv, {
       env: gitEnv(),
@@ -178,8 +222,7 @@ export async function runGit(target: GitTarget, args: string[], opts: ExecOption
       stdout: 'pipe',
       stderr: 'pipe',
     });
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; proc.kill('SIGKILL'); }, timeoutMs);
+    timer = setTimeout(() => { timedOut = true; proc.kill('SIGKILL'); }, timeoutMs);
     try {
       if (opts.input !== undefined && proc.stdin) {
         const data = typeof opts.input === 'string' ? new TextEncoder().encode(opts.input) : opts.input;
@@ -188,51 +231,152 @@ export async function runGit(target: GitTarget, args: string[], opts: ExecOption
       }
     } catch { /* stdin closed */ }
     const outPromise = collectCapped(proc.stdout, maxBytes);
-    const errPromise = new Response(proc.stderr).text().catch(() => '');
-    const bytes = await outPromise;
+    const errPromise = collectCappedText(proc.stderr, STDERR_CAP_BYTES);
+    const collected = await outPromise;
     const stderr = await errPromise;
     const code = await proc.exited;
-    clearTimeout(timer);
-    const text = new TextDecoder().decode(bytes);
-    void timedOut;
-    return { ok: code === 0, code, stdout: bytes, stderr, text };
+    if (timer) clearTimeout(timer);
+    const text = new TextDecoder().decode(collected.bytes);
+    const truncated = collected.truncated;
+    return { ok: code === 0 && !truncated && !timedOut, code, stdout: collected.bytes, stderr, text, truncated, timedOut };
   } catch (e) {
+    if (timer) clearTimeout(timer);
     const msg = e instanceof Error ? e.message : String(e);
-    return { ok: false, code: -1, stdout: new Uint8Array(), stderr: msg, text: '' };
+    return { ok: false, code: -1, stdout: new Uint8Array(), stderr: msg, text: '', truncated: false, timedOut };
   } finally {
     release(target.gitDir);
   }
 }
 
-async function collectCapped(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
+async function collectCapped(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
-  let total = 0;
+  let stored = 0;
+  let truncated = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.length;
-    if (total > maxBytes) {
-      chunks.push(value.slice(0, Math.max(0, maxBytes - (total - value.length))));
+    if (stored + value.length > maxBytes) {
+      const keep = Math.max(0, maxBytes - stored);
+      if (keep > 0) chunks.push(value.slice(0, keep));
+      stored += keep;
+      truncated = true;
       try { await reader.cancel(); } catch { /* ignore */ }
       break;
     }
     chunks.push(value);
+    stored += value.length;
   }
-  const out = new Uint8Array(total > maxBytes ? maxBytes : total);
+  const out = new Uint8Array(stored);
   let off = 0;
-  for (const c of chunks) { out.set(c.subarray(0, out.length - off), off); off += c.length; if (off >= out.length) break; }
-  return out;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return { bytes: out, truncated };
 }
 
-/** Streams git stdout (for raw/archive); caller must consume the stream. */
-export function runGitStream(target: GitTarget, args: string[], timeoutMs?: number): ReadableStream<Uint8Array> {
+/** Drains a stream fully (never stalls the producer) but keeps at most cap bytes. */
+async function collectCappedText(stream: ReadableStream<Uint8Array>, cap: number): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let stored = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (stored < cap) {
+        const keep = Math.min(value.length, cap - stored);
+        chunks.push(value.slice(0, keep));
+        stored += keep;
+      }
+      // Beyond the cap the data is drained and discarded.
+    }
+  } catch { /* stream error: return what was kept */ }
+  const all = new Uint8Array(stored);
+  let off = 0;
+  for (const c of chunks) { all.set(c, off); off += c.length; }
+  return new TextDecoder().decode(all);
+}
+
+/**
+ * Streams git stdout (for raw/archive); caller must consume the stream.
+ * Acquires a semaphore slot before spawning, discards stderr (never read,
+ * so a chatty git cannot stall on a full pipe), kills the process on
+ * timeout/cancel, and errors the stream once maxBytes is exceeded.
+ */
+export function runGitStream(target: GitTarget, args: string[], timeoutMs?: number, maxBytes?: number): ReadableStream<Uint8Array> {
   validateGitArgs(args);
-  const argv = buildArgv(target, args);
-  const proc = Bun.spawn(argv, { env: gitEnv(), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
-  const t = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }, timeoutMs ?? 60000);
-  proc.exited.then(() => clearTimeout(t)).catch(() => clearTimeout(t));
-  return proc.stdout;
+  const cap = maxBytes ?? STREAM_MAX_BYTES;
+  let persistent: PersistentProc | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let acquired = false;
+  let released = false;
+  let started = false;
+  let cancelled = false;
+  let total = 0;
+  const releaseOnce = (): void => {
+    if (acquired && !released) {
+      released = true;
+      release(target.gitDir);
+    }
+  };
+  const killOnce = (): void => {
+    if (persistent) persistent.kill();
+  };
+  const ensureStarted = async (): Promise<void> => {
+    if (started) return;
+    started = true;
+    await acquire(target.gitDir);
+    acquired = true;
+    if (cancelled) {
+      releaseOnce();
+      return;
+    }
+    persistent = spawnPersistent(target, args);
+    reader = persistent.stdout.getReader();
+    timer = setTimeout(killOnce, timeoutMs ?? 60000);
+    persistent.exited.then(() => {
+      if (timer) clearTimeout(timer);
+      releaseOnce();
+    }).catch(() => {
+      if (timer) clearTimeout(timer);
+      releaseOnce();
+    });
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller): Promise<void> {
+      try {
+        await ensureStarted();
+        if (cancelled) return;
+        if (!reader) {
+          controller.close();
+          return;
+        }
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        total += value.length;
+        if (total > cap) {
+          killOnce();
+          controller.error(new Error('git stream exceeded maximum size'));
+          return;
+        }
+        controller.enqueue(value);
+      } catch (e) {
+        killOnce();
+        controller.error(e instanceof Error ? e : new Error(String(e)));
+      }
+    },
+    cancel(): void {
+      cancelled = true;
+      killOnce();
+      if (reader) {
+        try { void reader.cancel(); } catch { /* ignore */ }
+      }
+      releaseOnce();
+    },
+  });
 }
 
 /** Persistent process handle used by the cat-file pool. */
@@ -247,7 +391,9 @@ export interface PersistentProc {
 export function spawnPersistent(target: GitTarget, args: string[]): PersistentProc {
   validateGitArgs(args);
   const argv = buildArgv(target, args);
-  const proc = Bun.spawn(argv, { env: gitEnv(), stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+  // stderr is discarded rather than piped: nobody reads it for the pool or
+  // streams, and an unread pipe could stall a chatty git process.
+  const proc = Bun.spawn(argv, { env: gitEnv(), stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
   return {
     stdin: {
       write: (d: Uint8Array) => { proc.stdin.write(d); },

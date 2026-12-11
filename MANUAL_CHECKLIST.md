@@ -1,17 +1,23 @@
 # Manual checklist (Definition of Done) — recorded run
 
-Date: 2026-12-09 · Server: `bun run src/main.ts --root /tmp/gitshelf-fixtures/root --port 17943 --cache-dir /tmp/opencode/gitshelf-warm`
-Fixtures: `test/fixtures/build.sh` output (17 repos discovered). Method: first an HTTP-level pass with `curl`, then a real headless-Chromium
-pass (Playwright, script in `test/manual/browser-check.mjs`) with
-screenshots, real clicks, and clipboard read-back.
+Date: 2026-12-09 · Server: `bun run src/main.ts --root
+/tmp/gitshelf-fixtures/root --port 17943 --cache-dir
+/tmp/opencode/gitshelf-warm`
+Fixtures: `test/fixtures/build.sh` output (17 repos discovered).
+Method: first an HTTP-level pass with `curl`, then a real
+headless-Chromium pass (Playwright, script in
+`test/manual/browser-check.mjs`) with screenshots, real clicks, and
+clipboard read-back.
 
 ## Warm disk cache (§14)
 
 - [x] First run: `GET /` → 200 in 0.096s (summaries computed).
 - [x] `SIGTERM` → `/tmp/opencode/gitshelf-warm/warm.json` written:
   `version 1`, 17 entries under `summaries`, keys like
-  `summary:alpha:883564a6` with real values (description “Alpha fixture repo”, branch counts).
-- [x] Restart: startup log prints `Loaded 17 warm repo summaries from disk cache`.
+  `summary:alpha:883564a6` with real values (description “Alpha
+  fixture repo”, branch counts).
+- [x] Restart: startup log prints `Loaded 17 warm repo summaries from
+  disk cache`.
 - [x] Unit test: round-trip, non-summary entries excluded, malformed documents
   rejected, `../escape.json` refused (`test/unit.test.ts` warm-cache suite).
 
@@ -32,7 +38,18 @@ Plain `curl` responses (no JS executed) verified:
 Reproducible script: `test/manual/browser-check.mjs` (Playwright is a
 dev-only dependency; browsers fetched with `bunx playwright install chromium`).
 Run: `GS_BASE=http://127.0.0.1:17943 bun test/manual/browser-check.mjs`
-against a fixture server. Final run: **39/39 PASS, 0 fail**, no page errors.
+against a fixture server. Final run: **39/39 PASS, 0 fail**, no page
+errors.
+
+Evidence artifacts (screenshots and `results.json`) are written
+outside the repo to `GS_SHOTS` (default `/tmp/opencode/shots/`) and
+are not committed, so the 39/39 result and the screenshot hashes
+below record that run and cannot be verified from a fresh clone
+alone. To reproduce: build the fixtures (`bun run fixtures`), start
+a fixture server as in the header above, install Playwright
+Chromium (`bunx playwright install chromium`), and re-run the
+script with `GS_BASE` and `GS_SHOTS` set; hashes may differ with
+browser or font versions.
 
 - [x] Every alpha tab browsed in-browser (12 tabs, all HTTP 200):
   Code, Commits, Branches, Tags, Stashes, Worktrees, Nested, Insights,
@@ -82,10 +99,12 @@ clicked and `navigator.clipboard.readText()` compared byte-for-byte:
   `loose: /tmp/gitshelf-fixtures/root/alpha/.git/objects/8d/11354e77...`
 - [x] Blob “Copy contents” → `export const answer: number = 42;\n`
 - [x] Commit show command →
-  `git -C /tmp/gitshelf-fixtures/root/alpha show c7d41007ca870388b46c60d0579cc29a2ee62bdc`
+  `git -C /tmp/gitshelf-fixtures/root/alpha show
+  c7d41007ca870388b46c60d0579cc29a2ee62bdc`
 - [x] Stash show command →
   `git -C /tmp/gitshelf-fixtures/root/alpha stash show -p stash@{0}`
-- [x] Branch ref storage → `/tmp/gitshelf-fixtures/root/alpha/.git/refs/heads/main`
+- [x] Branch ref storage →
+  `/tmp/gitshelf-fixtures/root/alpha/.git/refs/heads/main`
 - [x] Worktrees tab → `/tmp/gitshelf-fixtures/root/alpha-wt`
 
 ## Bugs found by the browser run (fixed)
@@ -106,7 +125,8 @@ clicked and `navigator.clipboard.readText()` compared byte-for-byte:
 ## `:worktree` reflects edits within 2 s
 
 - [x] Wrote `check-latency.txt` (untracked) into fixture `alpha`;
-  `GET /alpha/-/blob/%3Aworktree/check-latency.txt` → 200 in **0.015s** with content.
+  `GET /alpha/-/blob/%3Aworktree/check-latency.txt` → 200 in
+  **0.015s** with content.
 - [x] Appended an edit; refetch → 200 in **0.015s**, edited content visible
   (total elapsed since write ≈ 0.05s, well under the 2 s bound).
 - [x] File listed in `/-/tree/%3Aworktree/` while present; gone after removal.
@@ -116,4 +136,5 @@ clicked and `navigator.clipboard.readText()` compared byte-for-byte:
 
 - [x] `bun test` — green (see test run recorded with this commit).
 - [x] `bunx tsc --noEmit` — clean.
-- [x] Read-only crawl — included in `bun test` (snapshot diff empty).
+- [x] Read-only crawl in `test/routes.test.ts` — included in
+  `bun test` (snapshot diff empty).

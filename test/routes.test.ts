@@ -1,24 +1,55 @@
 /** Route smoke, security, partial-clone and read-only crawl tests. */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const ROOT = join(process.env.TMPDIR ?? '/tmp', 'gitshelf-fixtures', 'root');
-const PORT = 17939;
-const BASE = `http://127.0.0.1:${PORT}`;
+let fixturesDir = '';
+let ROOT = '';
+let PORT = 0;
+let BASE = '';
 let proc: ReturnType<typeof Bun.spawn> | null = null;
 const bodies: string[] = [];
 
+/** Fixture symlink target contents; must never be served through the app. */
+const OUTSIDE_SECRET = 'OUTSIDE-SECRET-CONTENTS-12345';
+
 async function waitForServer(): Promise<void> {
+  const spawned = proc;
+  if (!spawned || !(spawned.stdout instanceof ReadableStream)) {
+    throw new Error('Server process has no stdout stream');
+  }
+  const outStream: ReadableStream<Uint8Array> = spawned.stdout;
+  let stderrText = '';
+  void (async () => {
+    try {
+      if (!(spawned.stderr instanceof ReadableStream)) return;
+      const reader = spawned.stderr.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        stderrText += dec.decode(value);
+      }
+    } catch { /* process ended */ }
+  })();
+  const reader = outStream.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
   const deadline = Date.now() + 120000;
   while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${BASE}/`, { headers: { Host: `127.0.0.1:${PORT}` } });
-      if (r.ok) return;
-    } catch { /* not up */ }
-    await new Promise((res) => setTimeout(res, 500));
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value);
+    const m = /Serving at http:\/\/127\.0\.0\.1:(\d+)\//.exec(buf);
+    if (m) {
+      PORT = Number(m[1]);
+      BASE = `http://127.0.0.1:${PORT}`;
+      return;
+    }
   }
-  throw new Error('Server did not start in time');
+  throw new Error(`Server did not start in time. stdout:\n${buf}\nstderr:\n${stderrText}`);
 }
 
 async function get(path: string, headers: Record<string, string> = {}): Promise<Response> {
@@ -35,13 +66,26 @@ function snapshot(): string {
 }
 
 beforeAll(async () => {
-  if (!existsSync(join(ROOT, 'alpha'))) {
-    const build = Bun.spawnSync(['bash', 'test/fixtures/build.sh'], { stdout: 'pipe', stderr: 'pipe' });
-    if (build.exitCode !== 0) {
-      throw new Error(`fixture build failed: ${new TextDecoder().decode(build.stderr)}`);
-    }
+  fixturesDir = await mkdtemp(join(tmpdir(), 'gitshelf-routes-'));
+  ROOT = join(fixturesDir, 'root');
+  const build = Bun.spawnSync(['bash', 'test/fixtures/build.sh'], {
+    stdout: 'pipe', stderr: 'pipe',
+    env: { ...process.env, GS_FIXTURES_DIR: fixturesDir },
+  });
+  if (build.exitCode !== 0) {
+    throw new Error(`fixture build failed: ${new TextDecoder().decode(build.stderr)}`);
   }
-  proc = Bun.spawn(['bun', 'run', 'src/main.ts', '--root', ROOT, '--port', String(PORT), '--no-disk-cache'], {
+  // The build must stamp the fixtures with the build.sh checksum so a
+  // changed script can never be silently reused with stale fixtures.
+  const stampFile = join(fixturesDir, '.build-version');
+  if (!existsSync(stampFile)) throw new Error('fixture build did not write .build-version stamp');
+  const cksum = Bun.spawnSync(['cksum', 'test/fixtures/build.sh'], { stdout: 'pipe', stderr: 'pipe' });
+  const expectedStamp = new TextDecoder().decode(cksum.stdout).trim().split(/\s+/).slice(0, 2).join(' ');
+  const actualStamp = readFileSync(stampFile, 'utf8').trim();
+  if (actualStamp !== expectedStamp) {
+    throw new Error(`fixture stamp mismatch: ${actualStamp} != ${expectedStamp}`);
+  }
+  proc = Bun.spawn(['bun', 'run', 'src/main.ts', '--root', ROOT, '--port', '0', '--no-disk-cache'], {
     stdout: 'pipe', stderr: 'pipe', cwd: process.cwd(),
   });
   await waitForServer();
@@ -53,9 +97,41 @@ afterAll(async () => {
     await proc.exited.catch(() => undefined);
     proc = null;
   }
+  if (fixturesDir) await rm(fixturesDir, { recursive: true, force: true });
 });
 
-const REPO_IDS = ['alpha', 'alpha-wt', 'empty', 'detached', 'conflict', 'rebasing', 'parent', 'parent/submod', 'alpha/nested-inner', 'alpha/nested-inner/deep/inner2', 'alpha.git', 'shallow', 'partial', 'weird', 'hist10k', 'subsrc'];
+const REPO_IDS = ['alpha', 'alpha-wt', 'empty', 'detached', 'conflict', 'rebasing', 'parent', 'parent/submod', 'alpha/nested-inner', 'alpha/nested-inner/deep/inner2', 'alpha.git', 'shallow', 'partial', 'weird', 'hist10k', 'subsrc', '-/dashrepo'];
+
+/** Per-page URL suffixes exercised for every fixture repo. */
+const PAGES: Array<{ key: string; suffix: string }> = [
+  { key: 'root', suffix: '' },
+  { key: 'tree', suffix: '/-/tree/main/' },
+  { key: 'commits', suffix: '/-/commits/main' },
+  { key: 'branches', suffix: '/-/branches' },
+  { key: 'tags', suffix: '/-/tags' },
+  { key: 'status', suffix: '/-/status' },
+  { key: 'stashes', suffix: '/-/stashes' },
+  { key: 'worktrees', suffix: '/-/worktrees' },
+  { key: 'nested', suffix: '/-/nested' },
+  { key: 'reflog', suffix: '/-/reflog' },
+  { key: 'about', suffix: '/-/about' },
+  { key: 'insights', suffix: '/-/insights' },
+  { key: 'search', suffix: '/-/search?q=alpha' },
+];
+
+/**
+ * Expected-status table: every page is 200 unless overridden here.
+ * The empty repo has no commits, so its default-branch tree (what the
+ * repo-root redirect targets) and an explicit tree/main are 404; its
+ * list pages (branches, tags, status, ...) still render at 200.
+ */
+const EXPECTED_OVERRIDES: Record<string, Partial<Record<string, number>>> = {
+  empty: { root: 404, tree: 404 },
+};
+
+function expectedStatus(repoId: string, pageKey: string): number {
+  return EXPECTED_OVERRIDES[repoId]?.[pageKey] ?? 200;
+}
 
 describe('route smoke', () => {
   test('home lists repositories and root path', async () => {
@@ -66,32 +142,23 @@ describe('route smoke', () => {
     expect(text).toContain('alpha');
   }, 120000);
 
-  test('every repo page type returns 200 with PathBar', async () => {
+  test('every repo page returns its expected status with PathBar', async () => {
     for (const id of REPO_IDS) {
       const enc = id.split('/').map(encodeURIComponent).join('/');
-      const pages = [
-        `/${enc}`,
-        `/${enc}/-/tree/main/`,
-        `/${enc}/-/commits/main`,
-        `/${enc}/-/branches`,
-        `/${enc}/-/tags`,
-        `/${enc}/-/status`,
-        `/${enc}/-/stashes`,
-        `/${enc}/-/worktrees`,
-        `/${enc}/-/nested`,
-        `/${enc}/-/reflog`,
-        `/${enc}/-/about`,
-        `/${enc}/-/insights`,
-        `/${enc}/-/search?q=alpha`,
-      ];
-      for (const p of pages) {
-        const res = await get(p);
-        // Repo root redirects (302) to tree; follow manually.
-        const final = res.status >= 300 && res.status < 400 ? await get(res.headers.get('location') ?? '/') : res;
-        expect([200, 404]).toContain(final.status);
+      for (const page of PAGES) {
+        const expected = expectedStatus(id, page.key);
+        const res = await get(`/${enc}${page.suffix}`);
+        let final = res;
+        if (page.key === 'root') {
+          // Repo root redirects (302) to the default-branch tree.
+          expect(res.status).toBe(302);
+          const loc = res.headers.get('location') ?? '/';
+          final = await get(loc);
+        }
+        expect(final.status, `${id} ${page.key}`).toBe(expected);
         if (final.status === 200) {
           const text = await final.text();
-          expect(text).toContain('pathbar');
+          expect(text, `${id} ${page.key} pathbar`).toContain('pathbar');
         }
       }
     }
@@ -120,6 +187,15 @@ describe('route smoke', () => {
     expect(raw.status).toBe(200);
   }, 120000);
 
+  test(':worktree commits route redirects to status', async () => {
+    const res = await get('/alpha/-/commits/%3Aworktree');
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/alpha/-/status');
+    const followed = await get(res.headers.get('location') ?? '/');
+    expect(followed.status).toBe(200);
+    expect(await followed.text()).toContain('pathbar');
+  }, 60000);
+
   test('commit sha page + patch/diff + archive', async () => {
     const commits = await get('/alpha/-/commits/main');
     const text = await commits.text();
@@ -137,11 +213,18 @@ describe('route smoke', () => {
   }, 120000);
 
   test('worktree containment via HTTP', async () => {
-    const evil = await get('/alpha/-/blob/%3Aworktree/escape-link');
-    const body = await evil.text();
-    // Escaping symlink final segment shown as symlink, never file contents of /etc/hostname target resolution.
-    expect(evil.status).toBeLessThan(500);
-    void body;
+    // Final-segment escaping symlink: the raw route must 404 and must
+    // never serve the target file's contents.
+    const rawEscape = await get('/alpha/-/raw/%3Aworktree/escape-link');
+    const rawBody = await rawEscape.text();
+    expect(rawEscape.status).toBe(404);
+    expect(rawBody).not.toContain(OUTSIDE_SECRET);
+    // The blob view may describe the symlink itself, but must not leak
+    // the target's contents either.
+    const blobEscape = await get('/alpha/-/blob/%3Aworktree/escape-link');
+    const blobBody = await blobEscape.text();
+    expect(blobEscape.status).toBe(200);
+    expect(blobBody).not.toContain(OUTSIDE_SECRET);
     const gitDir = await get('/alpha/-/blob/%3Aworktree/.git/config');
     expect(gitDir.status).toBeGreaterThanOrEqual(400);
     const traversal = await get('/alpha/-/tree/%3Aworktree/..%2F..%2Fetc');
@@ -168,13 +251,54 @@ describe('security', () => {
     const res = await fetch(`${BASE}/`, { headers: { Host: `127.0.0.1:${PORT}`, 'Sec-Fetch-Site': 'cross-site' } });
     expect(res.status).toBe(403);
   });
+  test('GET and HEAD /_/rescan -> 405, POST allowed', async () => {
+    for (const method of ['GET', 'HEAD']) {
+      const res = await fetch(`${BASE}/_/rescan`, { method, headers: { Host: `127.0.0.1:${PORT}` }, redirect: 'manual' });
+      expect(res.status, method).toBe(405);
+    }
+    const post = await fetch(`${BASE}/_/rescan`, { method: 'POST', headers: { Host: `127.0.0.1:${PORT}` }, redirect: 'manual' });
+    expect(post.status).toBe(302);
+    expect(post.headers.get('location')).toBe('/');
+  });
+  test('open-redirect back targets fall back to home', async () => {
+    const cases: Array<[string, string]> = [
+      ['//evil.example.com', '/'],
+      ['https://evil.example.com', '/'],
+      ['/\\evil.example.com', '/'],
+      ['javascript:alert(1)', '/'],
+      ['/alpha', '/alpha'],
+      ['/alpha/-/tree/main/', '/alpha/-/tree/main/'],
+    ];
+    for (const [back, expectedLocation] of cases) {
+      const res = await fetch(`${BASE}/_/rescan?back=${encodeURIComponent(back)}`, {
+        method: 'POST', redirect: 'manual', headers: { Host: `127.0.0.1:${PORT}` },
+      });
+      expect(res.status, back).toBe(302);
+      expect(res.headers.get('location'), back).toBe(expectedLocation);
+    }
+  });
   test('raw html served as text/plain with sandbox CSP', async () => {
-    const res = await get('/alpha/-/raw/main/README.md');
+    const res = await get('/alpha/-/raw/main/page.html');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type') ?? '').toContain('text/plain');
     expect(res.headers.get('content-security-policy') ?? '').toContain('sandbox');
+    expect(res.headers.get('content-security-policy') ?? '').toContain("default-src 'none'");
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    const body = await res.text();
+    expect(body).toContain('Fixture HTML page');
+    // Served as inert text, never as a live HTML document.
+    expect(body).toContain('<script>alert(1)</script>');
+  });
+  test('html pages carry nosniff and locked-down CSP', async () => {
     const htmlRes = await get('/alpha/-/tree/main/');
     expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(htmlRes.headers.get('content-security-policy') ?? '').toContain("default-src 'none'");
   });
+  // Route-level warm-cache forgery needs a second server whose cache keys
+  // embed a fingerprint only the server can compute cheaply; the forgery
+  // resistance itself (key format, byte recomputation, shape validation)
+  // is covered directly in unit.test.ts "warm cache forgery resistance".
+  test.skip('warm-cache forgery at HTTP level (covered in unit.test.ts)', () => undefined);
   test('no fixture token in any body', () => {
     for (const b of bodies) expect(b).not.toContain('SECRETTOKEN123');
   });
@@ -207,7 +331,7 @@ describe('read-only crawl', () => {
       const enc = id.split('/').map(encodeURIComponent).join('/');
       seeds.push(`/${enc}/-/tree/main/`, `/${enc}/-/commits/main`, `/${enc}/-/branches`, `/${enc}/-/tags`, `/${enc}/-/status`, `/${enc}/-/about`, `/${enc}/-/insights`, `/${enc}/-/tree/%3Aworktree/`);
     }
-    seeds.push('/alpha/-/blob/main/README.md', '/alpha/-/blame/main/README.md', '/alpha/-/raw/main/README.md', '/alpha/-/compare/main...feature/a/b', '/alpha/-/archive/main.tar.gz', '/alpha/-/search?q=answer&ref=main');
+    seeds.push('/alpha/-/blob/main/README.md', '/alpha/-/blame/main/README.md', '/alpha/-/raw/main/README.md', '/alpha/-/raw/main/page.html', '/alpha/-/compare/main...feature/a/b', '/alpha/-/archive/main.tar.gz', '/alpha/-/search?q=answer&ref=main', '/alpha/-/commits/%3Aworktree');
     const visited = new Set<string>();
     const queue: Array<{ url: string; depth: number }> = seeds.map((url) => ({ url, depth: 0 }));
     let count = 0;

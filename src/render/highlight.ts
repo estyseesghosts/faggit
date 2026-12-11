@@ -18,7 +18,10 @@ export function splitHighlightedLines(htmlText: string): string[] {
           // pop matching
           for (let i = open.length - 1; i >= 0; i--) {
             const tagName = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(open[i]);
-            if (tagName && tagName[1].toLowerCase() === tm[2].toLowerCase()) { open.splice(i, 1); break; }
+            if (tagName && tagName[1].toLowerCase() === tm[2].toLowerCase()) {
+              open.splice(i, 1);
+              break;
+            }
           }
         } else if (!tok.endsWith('/>')) {
           cur += tok;
@@ -41,7 +44,7 @@ export function splitHighlightedLines(htmlText: string): string[] {
       }
       lines.push(cur + closing);
       let reopen = '';
-      // reconstruct opening tags: we stored only names; generic span reopen is enough for hljs (spans)
+      // Reopen the full opening tags, preserving attributes (hljs classes).
       for (const tag of open) reopen += tag;
       cur = reopen;
       rest = rest.slice(nl + 1);

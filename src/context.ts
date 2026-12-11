@@ -26,9 +26,11 @@ export interface AppState {
   repos: Repo[];
   byId: Map<string, Repo>;
   byWorktree: Map<string, Repo>;
+  // Holds RepoSummary-shaped values only; validate via isWarmSummaryValue /
+  // LruCache.getValidated before use (the summary type lives in the render
+  // layer, so the cache itself stays untyped here).
   cache: LruCache<unknown>;
   fingerprintMemo: Map<string, { at: number; value: string }>;
-  statusMemo: Map<string, { at: number; value: unknown }>;
   lastScan: Date;
   appJs: string;
   hljsJs: string;

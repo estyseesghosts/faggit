@@ -1,20 +1,18 @@
 /** Commits list, commit detail, compare. */
 import type { AppState, Repo } from '../../context';
-import { html, raw, escapeHtml } from '../html';
-import { repoLayout } from './common';
-import { commitRow, commitGroup, graphSvg, copyButton, refSelector, banner, pager, signatureBadge, encodeRef, avatar } from '../components/common';
+import { html, safeUrl, encodePath } from '../html';
+import { repoLayout, repoPathItems, refData } from './common';
+import { commitRow, commitGroup, graphSvg, copyButton, refSelector, pager, signatureBadge, encodeRef, avatar } from '../components/common';
 import { listCommits, getCommit, countCommits, type CommitInfo } from '../../git/log';
-import { listBranches, listTags, defaultBranch, verifyCommit, headInfo, aheadBehind, containingRefs, isContained } from '../../git/refs';
+import { verifyCommit, aheadBehind, containingRefs, isContained } from '../../git/refs';
 import { diffCommit, diffTree, combinedPatch } from '../../git/diff';
 import { diffView } from '../components/diffview';
-import { renderMarkdown } from '../markdown';
 import { relTime, fmtDate, shortSha } from '../time';
-import { escapeRepoId, shortenHome } from '../../git/repo';
+import { escapeRepoId } from '../../git/repo';
 import { getRemotes, webUrls } from '../../git/remotes';
-import { encPath } from './repo';
+import { hljsLangForFile } from './repo';
 import { runGit } from '../../git/exec';
 import { targetOf } from '../../git/repo';
-import { join } from 'node:path';
 
 function groupCommits(commits: CommitInfo[]): Array<[string, CommitInfo[]]> {
   const groups = new Map<string, CommitInfo[]>();
@@ -26,14 +24,37 @@ function groupCommits(commits: CommitInfo[]): Array<[string, CommitInfo[]]> {
   return [...groups.entries()];
 }
 
+/** Commits shown per page. */
+const COMMITS_PAGE_SIZE = 50;
+/** Recent commits scanned for the author dropdown. */
+const AUTHOR_DROPDOWN_LIMIT = 200;
+/** First search window when locating a legacy plain-sha `after` cursor. */
+const LEGACY_CURSOR_MIN_LIMIT = 500;
+/** Upper bound for the legacy plain-sha `after` cursor search. */
+const LEGACY_CURSOR_MAX_LIMIT = 100000;
+
+/**
+ * Parses an `after` cursor carrying a skip offset: either a bare offset
+ * (`after=100`) or `<sha>:<offset>` (sha kept for readability/debugging;
+ * the offset is authoritative). Returns null for legacy plain-sha cursors.
+ */
+function parseAfterCursor(after: string): number | null {
+  const bare = /^(\d+)$/.exec(after);
+  const keyed = bare ? null : /^[0-9a-f]{40,64}:(\d+)$/.exec(after);
+  const digits = bare?.[1] ?? keyed?.[1];
+  if (digits === undefined) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 /** Commits page. */
 export async function commitsPage(
   state: AppState, repo: Repo, ref: string, relPath: string, params: URLSearchParams,
 ): Promise<string> {
   const base = `/${escapeRepoId(repo.id)}`;
-  const branches = await listBranches(repo);
-  const tags = await listTags(repo);
-  const def = await defaultBranch(repo);
+  const rd = await refData(state, repo);
+  const branches = rd.branches;
+  const tags = rd.tags;
   const author = params.get('author') ?? '';
   const since = params.get('since') ?? '';
   const until = params.get('until') ?? '';
@@ -46,44 +67,76 @@ export async function commitsPage(
   const after = params.get('after') ?? '';
   const page = Number(params.get('page') ?? '1') || 1;
   // Authors for dropdown (top)
-  const authorRows = await listCommits(repo, { ref, limit: 200 }).catch(() => [] as CommitInfo[]);
+  const authorRows = await listCommits(repo, { ref, limit: AUTHOR_DROPDOWN_LIMIT }).catch((): CommitInfo[] => []);
   const authorSet = new Map<string, string>();
   for (const c of authorRows) authorSet.set(c.authorEmail, c.authorName);
+  const filterOpts = {
+    path: relPath || undefined,
+    author: author || undefined, since: since || undefined, until: until || undefined,
+    grep: grepQ || undefined, pickaxe: pickaxe || undefined, regexChange: regexG || undefined,
+    firstParent, noMerges, follow: Boolean(relPath),
+  };
   let commits: CommitInfo[];
-  let skip = (page - 1) * 50;
-  if (after) {
-    // Cursor fallback via skip computed from position of after in full list is expensive; use --skip large? Instead fetch with rev excluding after ancestry: use ref ^after? Simpler: log ref with skip derived by searching.
-    // Approach: get commits after this sha by listing ref and slicing.
-    const all = await listCommits(repo, { ref, limit: 500, ...(author ? { author } : {}), ...(grepQ ? { grep: grepQ } : {}) });
-    const idx = all.findIndex((c) => c.sha === after);
-    commits = idx >= 0 ? all.slice(idx + 1, idx + 51) : [];
-    skip = idx >= 0 ? idx + 1 : 0;
-    void skip;
+  let skip = (page - 1) * COMMITS_PAGE_SIZE;
+  const cursorSkip = after ? parseAfterCursor(after) : null;
+  if (cursorSkip !== null) {
+    // Offset cursor: honor every filter via the skip-based listing.
+    skip = cursorSkip;
+    commits = await listCommits(repo, { ref, ...filterOpts, limit: COMMITS_PAGE_SIZE, skip });
+  } else if (after) {
+    // Legacy plain-sha cursor: locate it in the filtered history,
+    // doubling the search window (no fixed cap) until found or exhausted.
+    let foundAt = -1;
+    commits = [];
+    let searchLimit = LEGACY_CURSOR_MIN_LIMIT;
+    while (foundAt < 0) {
+      const all = await listCommits(repo, { ref, ...filterOpts, limit: searchLimit });
+      foundAt = all.findIndex((c) => c.sha === after);
+      if (foundAt >= 0) {
+        commits = all.slice(foundAt + 1, foundAt + 1 + COMMITS_PAGE_SIZE);
+        skip = foundAt + 1;
+        break;
+      }
+      if (all.length < searchLimit || searchLimit >= LEGACY_CURSOR_MAX_LIMIT) break;
+      searchLimit *= 2;
+    }
+    if (foundAt < 0) skip = 0;
   } else {
-    commits = await listCommits(repo, {
-      ref, path: relPath || undefined, limit: 50, skip,
-      author: author || undefined, since: since || undefined, until: until || undefined,
-      grep: grepQ || undefined, pickaxe: pickaxe || undefined, regexChange: regexG || undefined,
-      firstParent, noMerges, follow: Boolean(relPath),
-    });
+    commits = await listCommits(repo, { ref, ...filterOpts, limit: COMMITS_PAGE_SIZE, skip });
   }
   const total = (!author && !grepQ && !since && !until && !pickaxe && !regexG) ? await countCommits(repo, ref, relPath || undefined) : null;
   const groups = groupCommits(commits);
   const graphHtml = graph && commits.length ? html`<div class="graphwrap">${graphSvg(commits)}</div>` : '';
   const rowsByGroup = groups.map(([label, list]) =>
     commitGroup(label, list.map((c) => commitRow(repo, c, graph ? { graphLane: 0 } : {}))));
-  const olderHref = commits.length === 50 ? (() => {
-    const p = new URLSearchParams(params); p.set('page', String(page + 1)); p.delete('after');
-    return `${base}/-/commits/${encodeRef(ref)}/${relPath ? encPath(relPath) : ''}?${p.toString()}`;
+  const inCursorMode = cursorSkip !== null || Boolean(after);
+  const olderHref = commits.length === COMMITS_PAGE_SIZE ? (() => {
+    const p = new URLSearchParams(params);
+    if (inCursorMode) {
+      const last = commits[commits.length - 1];
+      p.delete('page');
+      p.set('after', last ? `${last.sha}:${skip + COMMITS_PAGE_SIZE}` : String(skip + COMMITS_PAGE_SIZE));
+    } else {
+      p.set('page', String(page + 1));
+      p.delete('after');
+    }
+    return `${base}/-/commits/${encodeRef(ref)}/${relPath ? encodePath(relPath) : ''}?${p.toString()}`;
   })() : null;
-  const newerHref = page > 1 ? (() => {
-    const p = new URLSearchParams(params); p.set('page', String(page - 1)); p.delete('after');
-    return `${base}/-/commits/${encodeRef(ref)}/${relPath ? encPath(relPath) : ''}?${p.toString()}`;
+  const newerHref = skip > 0 ? (() => {
+    const p = new URLSearchParams(params);
+    if (inCursorMode) {
+      p.delete('page');
+      p.set('after', String(Math.max(0, skip - COMMITS_PAGE_SIZE)));
+    } else {
+      p.set('page', String(page - 1));
+      p.delete('after');
+    }
+    return `${base}/-/commits/${encodeRef(ref)}/${relPath ? encodePath(relPath) : ''}?${p.toString()}`;
   })() : null;
   const form = html`<form class="toolbar wrap" method="get">
 <span class="toolgroup">
 <label class="field"><span>Author:</span><input name="author" value="${author}" placeholder="Name/email" list="authors"></label>
-<datalist id="authors">${[...authorSet.entries()].map(([email, name]) => html`<option value="${escapeHtml(email)}">${name}</option>`)}</datalist>
+<datalist id="authors">${[...authorSet.entries()].map(([email, name]) => html`<option value="${email}">${name}</option>`)}</datalist>
 <label class="field"><span>Since:</span><input name="since" value="${since}" placeholder="2024-01-01"></label>
 <label class="field"><span>Until:</span><input name="until" value="${until}" placeholder="2024-12-31"></label>
 <label class="field"><span>Message:</span><input name="grep" value="${grepQ}" placeholder="Search"></label>
@@ -106,11 +159,7 @@ ${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) =>
 ${form}
 <div class="commitslayout">${graphHtml}<div class="commitsmain">${rowsByGroup.length ? rowsByGroup : html`<div class="box muted">No commits match.</div>`}</div></div>
 <div class="panebottom"><span class="muted small">${total !== null ? html`${total.toLocaleString()} commits` : html`${commits.length} shown`}</span>${pager(newerHref, olderHref)}</div>`;
-  const pathItems = repo.worktreePath
-    ? [{ label: 'Worktree', path: repo.worktreePath }, { label: 'Git dir', path: repo.gitDir }]
-    : [{ label: 'Git dir', path: repo.gitDir }];
-  void def;
-  return repoLayout(state, repo, `Commits · ${repo.id}`, 'commits', body, { pathItems });
+  return repoLayout(state, repo, `Commits · ${repo.id}`, 'commits', body, { pathItems: repoPathItems(repo) });
 }
 
 /** Commit detail page. */
@@ -122,7 +171,7 @@ export async function commitPage(
     const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${shaInput}^{object}`]);
     return r.ok ? r.text.trim() : null;
   })());
-  if (!sha) return repoLayout(state, repo, 'Commit', 'commits', html`<div class="box muted">Commit not found: ${escapeHtml(shaInput)}</div>`);
+  if (!sha) return repoLayout(state, repo, 'Commit', 'commits', html`<div class="box muted">Commit not found: ${shaInput}</div>`);
   const c = await getCommit(repo, sha);
   if (!c) return repoLayout(state, repo, 'Commit', 'commits', html`<div class="box muted">Commit not found.</div>`);
   // Notes
@@ -165,28 +214,25 @@ ${c.committerEmail !== c.authorEmail ? html` · ${avatar(c.committerEmail, c.com
 ${signatureBadge(c.signature)}
 </div>
 <div class="metarow">
-<span>Parents: ${c.parents.length ? parentLinks : '<span class="muted">root commit (no parent)</span>'} (${c.parents.length} parent${c.parents.length === 1 ? '' : 's'})</span>
+<span>Parents: ${c.parents.length ? parentLinks : html`<span class="muted">root commit (no parent)</span>`} (${c.parents.length} parent${c.parents.length === 1 ? '' : 's'})</span>
 <span><code>${c.sha}</code> ${copyButton(c.sha)}</span>
-${describe ? html`<span class="muted">${escapeHtml(describe)}</span>` : ''}
+${describe ? html`<span class="muted">${describe}</span>` : ''}
 <span class="toolgroup"><a class="btn small" href="${base}/-/tree/${sha}/">Browse files</a>
 <a class="btn small" href="${base}/-/commit/${sha}.patch">.patch</a>
 <a class="btn small" href="${base}/-/commit/${sha}.diff">.diff</a></span>
-${remoteCommitUrl ? html`<a class="btn small" href="${remoteCommitUrl}">View on remote</a>` : notPushed ? html`<span class="muted small">not pushed to remote</span>` : ''}
+${remoteCommitUrl ? html`<a class="btn small" href="${safeUrl(remoteCommitUrl)}">View on remote</a>` : notPushed ? html`<span class="muted small">not pushed to remote</span>` : ''}
 </div>
 <div class="muted small">Contained in: ${contained.length ? contained.map((x) => html`<span class="badge">${x.replace(/^refs\/(heads|tags)\//, '')}</span>`) : html`<span data-frag-contained="${sha}">not on any branch</span>`}</div>
 ${notes ? html`<section class="panesection notes"><h3>Notes</h3><pre>${notes}</pre></section>` : ''}
 ${isMerge ? html`<div class="mergetoggle">Merge diff:
 <a href="${base}/-/commit/${sha}">first parent</a> ·
-${c.parents.map((p, i) => html`<a href="${base}/-/commit/${sha}?parent=${i}">parent ${i + 1} (${shortSha(p)})</a>`).join(' · ')} ·
+${c.parents.map((p, i) => html`<a href="${base}/-/commit/${sha}?parent=${i}">parent ${i + 1} (${shortSha(p)})</a>${i < c.parents.length - 1 ? ' · ' : ''}`)} ·
 <a href="${base}/-/commit/${sha}?parent=cc">combined</a>
 </div>` : ''}
 </div>
-${combined ? html`<pre class="diffraw">${escapeHtml(combined.slice(0, state.config.maxDiffBytes))}</pre>` : diffView(repo, files, { ctxTag: sha, split, whitespace, viewNewRef: sha, viewOldRef: c.parents[0] ?? null })}`;
+${combined ? html`<pre class="diffraw">${combined.slice(0, state.config.maxDiffBytes)}</pre>` : diffView(repo, files, { ctxTag: sha, split, whitespace, viewNewRef: sha, viewOldRef: c.parents[0] ?? null, langForFile: (fpath) => hljsLangForFile(fpath) })}`;
   const wt = repo.worktreePath ? `git -C ${repo.worktreePath} show ${sha}` : `git --git-dir=${repo.gitDir} show ${sha}`;
-  const pathItems: Array<{ label: string; path?: string; text?: string }> = [];
-  if (repo.worktreePath) pathItems.push({ label: 'Worktree', path: repo.worktreePath });
-  pathItems.push({ label: 'Show command', text: wt });
-  pathItems.push({ label: 'Git dir', path: repo.gitDir });
+  const pathItems = repoPathItems(repo, { middle: [{ label: 'Show command', text: wt }] });
   return repoLayout(state, repo, `${shortSha(sha)} · ${c.subject}`, 'commits', body, { pathItems });
 }
 
@@ -195,10 +241,9 @@ export async function comparePage(
   state: AppState, repo: Repo, spec: string | null, params: URLSearchParams,
 ): Promise<string> {
   const base = `/${escapeRepoId(repo.id)}`;
-  const branches = await listBranches(repo);
-  const tags = await listTags(repo);
-  const def = await defaultBranch(repo) ?? 'HEAD';
-  const refNames = [...branches.map((b) => b.short), ...tags.map((t) => t.short)];
+  const rd = await refData(state, repo);
+  const def = rd.def ?? 'HEAD';
+  const refNames = [...rd.branches.map((b) => b.short), ...rd.tags.map((t) => t.short)];
   const baseRef = params.get('base') ?? def;
   const headRef = params.get('head') ?? 'HEAD';
   let baseName = baseRef; let headName = headRef; let dots = params.get('dots') ?? '...';
@@ -209,8 +254,8 @@ export async function comparePage(
   if (!spec && !params.get('base') && !params.get('head')) {
     const picker = html`<div><h1>Compare</h1>
 <form method="get" action="${base}/-/compare">
-<label class="fieldrow"><span>Base:</span><select name="base">${refNames.map((r) => html`<option value="${escapeHtml(r)}" ${r === baseName ? 'selected' : ''}>${r}</option>`)}</select></label>
-<label class="fieldrow"><span>Head:</span><select name="head">${refNames.map((r) => html`<option value="${escapeHtml(r)}" ${r === headName ? 'selected' : ''}>${r}</option>`)}</select></label>
+<label class="fieldrow"><span>Base:</span><select name="base">${refNames.map((r) => html`<option value="${r}" ${r === baseName ? 'selected' : ''}>${r}</option>`)}</select></label>
+<label class="fieldrow"><span>Head:</span><select name="head">${refNames.map((r) => html`<option value="${r}" ${r === headName ? 'selected' : ''}>${r}</option>`)}</select></label>
 <label class="fieldrow"><span>Range:</span><select name="dots"><option value="..." ${dots === '...' ? 'selected' : ''}>... (three-dot)</option><option value=".." ${dots === '..' ? 'selected' : ''}>.. (two-dot)</option></select></label>
 <div class="modal-actions"><button type="submit">Compare</button></div>
 </form></div>`;
@@ -224,7 +269,7 @@ export async function comparePage(
   const baseSha = await verifyCommit(repo, baseName);
   const headSha = await verifyCommit(repo, headName);
   if (!baseSha || !headSha) {
-    return repoLayout(state, repo, 'Compare', 'code', html`<div class="box muted">Could not resolve one of the refs: ${escapeHtml(baseName)} / ${escapeHtml(headName)}</div>`);
+    return repoLayout(state, repo, 'Compare', 'code', html`<div class="box muted">Could not resolve one of the refs: ${baseName} / ${headName}</div>`);
   }
   let mergeBase: string | null = null;
   if (dots === '...') {
@@ -243,20 +288,20 @@ export async function comparePage(
   const contributorsSet = new Set(commits.map((c) => c.authorEmail));
   const swapHref = `${base}/-/compare/${encodeURIComponent(headName)}...${encodeURIComponent(baseName)}`;
   const body = html`
-<div class="pagehead"><h1>Compare ${escapeHtml(baseName)} ${dots} ${escapeHtml(headName)}</h1>
+<div class="pagehead"><h1>Compare ${baseName} ${dots} ${headName}</h1>
 <a class="btn small spanauto" href="${swapHref}">Swap</a>
 <span class="muted small">${dots === '...' ? (mergeBase ? html`Merge base <code>${shortSha(mergeBase)}</code>` : '') : ''}</span>
 </div>
 <div class="panelead">
-<p>${escapeHtml(headName)} is <strong>${headAhead} ahead</strong>, <strong>${headBehind} behind</strong> ${escapeHtml(baseName)} · ${commits.length} commits · ${files.length} files changed · <span class="add">+${added}</span> <span class="del">−${deleted}</span> · ${contributorsSet.size} contributor${contributorsSet.size === 1 ? '' : 's'}</p>
+<p>${headName} is <strong>${headAhead} ahead</strong>, <strong>${headBehind} behind</strong> ${baseName} · ${commits.length} commits · ${files.length} files changed · <span class="add">+${added}</span> <span class="del">−${deleted}</span> · ${contributorsSet.size} contributor${contributorsSet.size === 1 ? '' : 's'}</p>
 </div>
 <form method="get" action="${base}/-/compare" class="toolbar">
-<label class="field"><span>Base:</span><input name="base" value="${escapeHtml(baseName)}"></label>
-<label class="field"><span>Head:</span><input name="head" value="${escapeHtml(headName)}"></label>
+<label class="field"><span>Base:</span><input name="base" value="${baseName}"></label>
+<label class="field"><span>Head:</span><input name="head" value="${headName}"></label>
 <label class="field"><span>Range:</span><select name="dots"><option value="..." ${dots === '...' ? 'selected' : ''}>...</option><option value=".." ${dots === '..' ? 'selected' : ''}>..</option></select></label>
 <span class="spanauto"><button type="submit">Compare</button></span>
 </form>
 ${groups.map(([label, list]) => commitGroup(label, list.map((c) => commitRow(repo, c))))}
-${diffView(repo, files, { ctxTag: `${baseSha}:${headSha}`, viewNewRef: headSha, viewOldRef: from })}`;
+${diffView(repo, files, { ctxTag: `${baseSha}:${headSha}`, viewNewRef: headSha, viewOldRef: from, langForFile: (fpath) => hljsLangForFile(fpath) })}`;
   return repoLayout(state, repo, 'Compare', 'code', body);
 }

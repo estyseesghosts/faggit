@@ -8,6 +8,16 @@ import { targetOf } from './repo';
 /** Parsed remote URL. */
 export interface ParsedRemote { host: string; path: string; full: string; }
 
+/** Web host kinds with known URL templates. */
+export type WebType = 'github' | 'gitlab' | 'gitea' | 'bitbucket' | 'sourcehut' | 'azure';
+
+const WEB_TYPE_SET: ReadonlySet<string> = new Set(['github', 'gitlab', 'gitea', 'bitbucket', 'sourcehut', 'azure']);
+
+/** Runtime guard for config-supplied host type strings. */
+export function isWebType(value: string): value is WebType {
+  return WEB_TYPE_SET.has(value);
+}
+
 /** A remote config entry. */
 export interface RemoteInfo {
   name: string;
@@ -16,7 +26,7 @@ export interface RemoteInfo {
   redactedFetch: string;
   redactedPush: string;
   parsed: ParsedRemote | null;
-  webType: string | null;
+  webType: WebType | null;
   webBase: string | null;
   lastFetch: number | null;
 }
@@ -62,8 +72,9 @@ export function parseRemoteUrl(urlRaw: string): ParsedRemote | null {
 }
 
 /** Determines web host type from hostname + config map. */
-export function webTypeForHost(host: string, hostMap: Record<string, string>): string | null {
-  if (hostMap[host]) return hostMap[host];
+export function webTypeForHost(host: string, hostMap: Record<string, string>): WebType | null {
+  const mapped = hostMap[host];
+  if (mapped) return isWebType(mapped) ? mapped : null;
   if (host === 'github.com' || host.endsWith('.github.com')) return 'github';
   if (host === 'github.enterprise.com') return 'github';
   if (host === 'gitlab.com' || host.startsWith('gitlab.')) return 'gitlab';
@@ -75,71 +86,78 @@ export function webTypeForHost(host: string, hostMap: Record<string, string>): s
 }
 
 /** Web base URL for a parsed remote. */
-export function webBaseFor(remote: ParsedRemote, type: string): string {
+export function webBaseFor(remote: ParsedRemote, type: WebType): string {
   if (type === 'azure') {
     const parts = remote.path.split('/');
     // path org/project/repo -> https://dev.azure.com/org/project/_git/repo
     if (parts.length >= 3) return `https://dev.azure.com/${parts[0]}/${parts[1]}/_git/${parts.slice(2).join('/')}`;
     return `https://dev.azure.com/${remote.path}`;
   }
-  if (type === 'sourcehut') return `https://${remote.host}/${remote.path}`;
   return `https://${remote.host}/${remote.path}`;
 }
 
 interface WebTemplates { file: (sha: string, p: string, a?: number, b?: number) => string; commit: (sha: string) => string; tree: (ref: string) => string; compare: ((a: string, b: string) => string) | null; }
 
-function templatesFor(type: string, base: string): WebTemplates {
-  const enc = (s: string): string => s.split('/').map(encodeURIComponent).join('/');
-  switch (type) {
-    case 'gitlab':
-      return {
-        file: (sha, p, a, b) => `${base}/-/blob/${enc(sha)}/${enc(p)}${a !== undefined ? `#L${a}${b !== undefined && b !== a ? `-${b}` : ''}` : ''}`,
-        commit: (sha) => `${base}/-/commit/${sha}`,
-        tree: (ref) => `${base}/-/tree/${enc(ref)}`,
-        compare: (a, b) => `${base}/-/compare/${enc(a)}...${enc(b)}`,
-      };
-    case 'bitbucket':
-      return {
-        file: (sha, p, a, b) => `${base}/src/${sha}/${enc(p)}${a !== undefined ? `#lines-${a}:${b ?? a}` : ''}`,
-        commit: (sha) => `${base}/commits/${sha}`,
-        tree: (ref) => `${base}/src/${enc(ref)}`,
-        compare: null,
-      };
-    case 'gitea':
-      return {
-        file: (sha, p, a, b) => `${base}/src/commit/${sha}/${enc(p)}${a !== undefined ? `#L${a}${b !== undefined && b !== a ? `-L${b}` : ''}` : ''}`,
-        commit: (sha) => `${base}/commit/${sha}`,
-        tree: (ref) => `${base}/src/branch/${enc(ref)}`,
-        compare: (a, b) => `${base}/compare/${enc(a)}...${enc(b)}`,
-      };
-    case 'sourcehut':
-      return {
-        file: (sha, p, a) => `${base}/tree/${sha}/item/${enc(p)}${a !== undefined ? `#L${a}` : ''}`,
-        commit: (sha) => `${base}/commit/${sha}`,
-        tree: (ref) => `${base}/tree/${enc(ref)}`,
-        compare: null,
-      };
-    case 'azure':
-      return {
-        file: (sha, p, a) => `${base}?path=${encodeURIComponent('/' + p)}&version=GC${sha}${a !== undefined ? `&line=${a}` : ''}`,
-        commit: (sha) => `${base}/commit/${sha}`,
-        tree: (ref) => `${base}?version=GB${encodeURIComponent(ref)}`,
-        compare: null,
-      };
-    default: // github
-      return {
-        file: (sha, p, a, b) => `${base}/blob/${sha}/${enc(p)}${a !== undefined ? `#L${a}${b !== undefined && b !== a ? `-L${b}` : ''}` : ''}`,
-        commit: (sha) => `${base}/commit/${sha}`,
-        tree: (ref) => `${base}/tree/${enc(ref)}`,
-        compare: (a, b) => `${base}/compare/${enc(a)}...${enc(b)}`,
-      };
+/** Per-host fragments for path-style web URLs; see PATH_HOST_FRAGMENTS. */
+interface HostFragments {
+  filePrefix: string;
+  fileShaSuffix: string;
+  encodeFileSha: boolean;
+  commitPrefix: string;
+  treePrefix: string;
+  comparePrefix: string | null;
+  lineFragment: (a?: number, b?: number) => string;
+}
+
+/** Encodes a path segment-wise, preserving `/` separators. */
+function encodePath(s: string): string {
+  return s.split('/').map(encodeURIComponent).join('/');
+}
+
+/** Line fragment `#L<a>` plus `-<b>` range (`-L` for github/gitea, `-` for gitlab). */
+function hashLinesFragment(secondPrefix: string): (a?: number, b?: number) => string {
+  return (a, b) => (a === undefined ? '' : `#L${a}${b !== undefined && b !== a ? `${secondPrefix}${b}` : ''}`);
+}
+
+const PATH_HOST_FRAGMENTS: Record<Exclude<WebType, 'azure'>, HostFragments> = {
+  github: { filePrefix: '/blob/', fileShaSuffix: '/', encodeFileSha: false, commitPrefix: '/commit/', treePrefix: '/tree/', comparePrefix: '/compare/', lineFragment: hashLinesFragment('-L') },
+  gitlab: { filePrefix: '/-/blob/', fileShaSuffix: '/', encodeFileSha: true, commitPrefix: '/-/commit/', treePrefix: '/-/tree/', comparePrefix: '/-/compare/', lineFragment: hashLinesFragment('-') },
+  gitea: { filePrefix: '/src/commit/', fileShaSuffix: '/', encodeFileSha: false, commitPrefix: '/commit/', treePrefix: '/src/branch/', comparePrefix: '/compare/', lineFragment: hashLinesFragment('-L') },
+  bitbucket: { filePrefix: '/src/', fileShaSuffix: '/', encodeFileSha: false, commitPrefix: '/commits/', treePrefix: '/src/', comparePrefix: null, lineFragment: (a, b) => (a === undefined ? '' : `#lines-${a}:${b ?? a}`) },
+  sourcehut: { filePrefix: '/tree/', fileShaSuffix: '/item/', encodeFileSha: false, commitPrefix: '/commit/', treePrefix: '/tree/', comparePrefix: null, lineFragment: (a) => (a === undefined ? '' : `#L${a}`) },
+};
+
+/** Shared path-style web URL builder parameterized by per-host fragments. */
+function buildPathTemplates(base: string, frags: HostFragments): WebTemplates {
+  const comparePrefix = frags.comparePrefix;
+  return {
+    file: (sha, p, a, b) => `${base}${frags.filePrefix}${frags.encodeFileSha ? encodePath(sha) : sha}${frags.fileShaSuffix}${encodePath(p)}${frags.lineFragment(a, b)}`,
+    commit: (sha) => `${base}${frags.commitPrefix}${sha}`,
+    tree: (ref) => `${base}${frags.treePrefix}${encodePath(ref)}`,
+    compare: comparePrefix === null ? null : (a, b) => `${base}${comparePrefix}${encodePath(a)}...${encodePath(b)}`,
+  };
+}
+
+function templatesFor(type: WebType, base: string): WebTemplates | null {
+  if (type === 'azure') {
+    return {
+      file: (sha, p, a) => `${base}?path=${encodeURIComponent('/' + p)}&version=GC${sha}${a !== undefined ? `&line=${a}` : ''}`,
+      commit: (sha) => `${base}/commit/${sha}`,
+      tree: (ref) => `${base}?version=GB${encodeURIComponent(ref)}`,
+      compare: null,
+    };
   }
+  const frags: HostFragments | undefined = PATH_HOST_FRAGMENTS[type];
+  if (!frags) return null;
+  return buildPathTemplates(base, frags);
 }
 
 /** Builds file/commit/compare web URLs when mappable. */
-export function webUrls(remoteType: string | null, base: string | null, kind: 'file' | 'commit' | 'tree' | 'compare', args: { sha?: string; path?: string; ref?: string; a?: string; b?: string; la?: number; lb?: number }): string | null {
-  if (!remoteType || !base) return null;
+export function webUrls(remoteType: WebType | null, base: string | null, kind: 'file' | 'commit' | 'tree' | 'compare', args: { sha?: string; path?: string; ref?: string; a?: string; b?: string; la?: number; lb?: number }): string | null {
+  // Runtime guard: untyped callers/config may pass unknown types; never fabricate a host template.
+  if (!remoteType || !base || !isWebType(remoteType)) return null;
   const t = templatesFor(remoteType, base);
+  if (!t) return null;
   if (kind === 'commit' && args.sha) return t.commit(args.sha);
   if (kind === 'file' && args.sha && args.path !== undefined) return t.file(args.sha, args.path, args.la, args.lb);
   if (kind === 'tree' && args.ref) return t.tree(args.ref);
@@ -168,7 +186,7 @@ export async function getRemotes(repo: Repo, hostMap: Record<string, string>): P
   for (const [name, v] of byName.entries()) {
     const effective = v.fetch || v.push;
     const parsed = parseRemoteUrl(effective);
-    let webType: string | null = null;
+    let webType: WebType | null = null;
     let webBase: string | null = null;
     if (parsed) {
       webType = webTypeForHost(parsed.host, hostMap);

@@ -1,20 +1,20 @@
 /** Status, stashes, worktrees, nested, reflog, about pages. */
 import type { AppState, Repo } from '../../context';
-import { html, raw, escapeHtml } from '../html';
-import { repoLayout } from './common';
+import { html, encodePath } from '../html';
+import { repoLayout, repoPathItems } from './common';
 import { getStatus } from '../../git/status';
 import { diffWorktree, diffCommit } from '../../git/diff';
 import { diffView } from '../components/diffview';
 import { listStashes, worktreeList, reflog, listSubmodules } from '../../git/local';
-import { listBranches, headInfo, verifyCommit, containingRefs } from '../../git/refs';
+import { listBranches, headInfo, containingRefs } from '../../git/refs';
 import { getCommit } from '../../git/log';
 import { countObjects, listPacks, listHooks, shallowCommits, repoFlags, repoDescription, repoTopicsLicense } from '../../git/meta';
 import { configListRedacted, getRemotes } from '../../git/remotes';
 import { readBlobAt, decodeText } from '../../git/blob';
 import { relTime, fmtDate, shortSha, fmtBytes } from '../time';
 import { escapeRepoId, shortenHome } from '../../git/repo';
-import { copyButton, encodeRef, avatar, banner, remoteBadges } from '../components/common';
-import { encPath } from './repo';
+import { copyButton, encodeRef, banner, remoteBadges } from '../components/common';
+import { hljsLangForFile } from './repo';
 import { join } from 'node:path';
 import { runGit } from '../../git/exec';
 import { targetOf } from '../../git/repo';
@@ -33,32 +33,31 @@ export async function statusPage(state: AppState, repo: Repo, params: URLSearchP
   const opts = { maxDiffBytes: state.config.maxDiffBytes, whitespace: params.get('w') === '1' };
   const stagedFiles = await diffWorktree(repo, true, opts).catch(() => []);
   const unstagedFiles = await diffWorktree(repo, false, opts).catch(() => []);
-  const opBanner = flags.operation ? banner('warn', html`${flags.operation}`) : '';
+  const opBanner: ReturnType<typeof html> = flags.operation ? banner('warn', html`${flags.operation}`) : html``;
   const section = (title: string, files: Awaited<ReturnType<typeof diffWorktree>>, emptyText: string): ReturnType<typeof html> => {
     if (files.length === 0) return html`<section class="panesection"><h2>${title}</h2><p class="muted">${emptyText}</p></section>`;
-    return html`<section><h2>${title}</h2>${diffView(repo, files, { ctxTag: title, viewNewRef: ':worktree' })}</section>`;
+    return html`<section><h2>${title}</h2>${diffView(repo, files, { ctxTag: title, viewNewRef: ':worktree', langForFile: (fpath) => hljsLangForFile(fpath) })}</section>`;
   };
   const untrackedList = untracked.length
-    ? html`<ul class="filelist">${untracked.map((e) => html`<li><a href="${base}/-/blob/%3Aworktree/${encPath(e.path)}">${e.path}</a> <code class="muted small">${shortenHome(join(repo.worktreePath ?? '', e.path))}</code> ${copyButton(join(repo.worktreePath ?? '', e.path), '')}</li>`)}</ul>`
+    ? html`<ul class="filelist">${untracked.map((e) => html`<li><a href="${base}/-/blob/%3Aworktree/${encodePath(e.path)}">${e.path}</a> <code class="muted small">${shortenHome(join(repo.worktreePath ?? '', e.path))}</code> ${copyButton(join(repo.worktreePath ?? '', e.path), '')}</li>`)}</ul>`
     : html`<p class="muted">No untracked files.</p>`;
   const conflictList = conflicted.length
     ? html`<ul>${conflicted.map((e) => html`<li>${e.path} <span class="badge">conflicted</span></li>`)}</ul>` : '';
   const body = html`
 <div class="pagehead"><h1>Status</h1> <span class="muted">${entries.length} change${entries.length === 1 ? '' : 's'}</span>
 <a class="btn small spanauto" href="${base}/-/tree/%3Aworktree/">Browse working tree</a></div>
-${opBanner ? (opBanner as ReturnType<typeof html>) : ''}
+${opBanner}
 ${conflictList ? html`<section class="panesection"><h2>Conflicted</h2>${conflictList}</section>` : ''}
 ${section('Staged', stagedFiles, `No staged changes. (${stagedEntries.length} entries)`)}
 ${section('Unstaged', unstagedFiles, `No unstaged changes. (${unstagedEntries.length} entries)`)}
 <section class="panesection"><h2>Untracked</h2>${untrackedList}</section>`;
-  const pathItems = repo.worktreePath ? [{ label: 'Worktree', path: repo.worktreePath }] : [];
+  const pathItems = repoPathItems(repo, { includeGitDir: false });
   return repoLayout(state, repo, 'Status', 'status', body, { pathItems });
 }
 
 /** Stashes list. */
-export async function stashesPage(state: AppState, repo: Repo, params: URLSearchParams): Promise<string> {
+export async function stashesPage(state: AppState, repo: Repo, _params: URLSearchParams): Promise<string> {
   const base = `/${escapeRepoId(repo.id)}`;
-  void params;
   const stashes = await listStashes(repo);
   const rows: Array<ReturnType<typeof html>> = [];
   for (const s of stashes) {
@@ -73,10 +72,8 @@ export async function stashesPage(state: AppState, repo: Repo, params: URLSearch
 
 /** Stash detail. */
 export async function stashDetailPage(state: AppState, repo: Repo, n: number): Promise<string> {
-  const base = `/${escapeRepoId(repo.id)}`;
-  void base;
   const stashes = await listStashes(repo);
-  const s = stashes.find((x) => x.n === n) ?? stashes[n];
+  const s = stashes.find((x) => x.n === n);
   if (!s) return repoLayout(state, repo, 'Stash', 'stashes', html`<div class="box muted">Stash not found.</div>`);
   const c = await getCommit(repo, s.sha);
   const files = await diffCommit(repo, s.sha, { maxDiffBytes: state.config.maxDiffBytes, parent: s.parents[0] ?? null });
@@ -90,12 +87,13 @@ export async function stashDetailPage(state: AppState, repo: Repo, n: number): P
 <div class="muted small">${c ? `${c.authorName} · ${fmtDate(c.committerDate)}` : ''} · branch ${s.branch} · <code>${shortSha(s.sha)}</code></div>
 <div class="small"><code>git -C ${shortenHome(repo.worktreePath ?? repo.gitDir)} stash show -p ${s.selector}</code> ${copyButton(`git -C ${repo.worktreePath ?? repo.gitDir} stash show -p ${s.selector}`)}</div>
 </div>
-${diffView(repo, files, { ctxTag: s.sha, viewNewRef: s.sha, viewOldRef: s.parents[0] ?? null })}
-${indexFiles.length ? html`<h2>Index changes</h2>${diffView(repo, indexFiles, { ctxTag: `${s.sha}-index` })}` : ''}
-${untrackedFiles.length ? html`<h2>Untracked files</h2>${diffView(repo, untrackedFiles, { ctxTag: `${s.sha}-untracked` })}` : ''}`;
-  const pathItems: Array<{ label: string; path?: string; text?: string }> = [];
-  pathItems.push({ label: 'Stash command', text: `git -C ${repo.worktreePath ?? repo.gitDir} stash show -p ${s.selector}` });
-  if (repo.worktreePath) pathItems.push({ label: 'Worktree', path: repo.worktreePath });
+${diffView(repo, files, { ctxTag: s.sha, viewNewRef: s.sha, viewOldRef: s.parents[0] ?? null, langForFile: (fpath) => hljsLangForFile(fpath) })}
+${indexFiles.length ? html`<h2>Index changes</h2>${diffView(repo, indexFiles, { ctxTag: `${s.sha}-index`, langForFile: (fpath) => hljsLangForFile(fpath) })}` : ''}
+${untrackedFiles.length ? html`<h2>Untracked files</h2>${diffView(repo, untrackedFiles, { ctxTag: `${s.sha}-untracked`, langForFile: (fpath) => hljsLangForFile(fpath) })}` : ''}`;
+  const pathItems = repoPathItems(repo, {
+    head: [{ label: 'Stash command', text: `git -C ${repo.worktreePath ?? repo.gitDir} stash show -p ${s.selector}` }],
+    includeGitDir: false,
+  });
   return repoLayout(state, repo, `Stash ${n}`, 'stashes', body, { pathItems });
 }
 
@@ -104,11 +102,10 @@ export async function worktreesPage(state: AppState, repo: Repo): Promise<string
   const wts = await worktreeList(repo);
   const rows = wts.map((w) => {
     const child = [...state.byWorktree.values()].find((r) => r.worktreePath === w.path);
-    const headC = w.head ? null : null; void headC;
     return html`<tr class="tablerow"><td><code>${shortenHome(w.path)}</code> ${copyButton(w.path, '')}
-<div class="muted small">${escapeHtml(w.path)}</div>
+<div class="muted small">${w.path}</div>
 ${child ? html`<div class="small"><a href="/${escapeRepoId(child.id)}">Open repo</a></div>` : ''}</td>
-<td>${w.branch ? html`<a href="/${escapeRepoId(repo.id)}/-/tree/${encodeRef(w.branch.replace(/^refs\/heads\//, ''))}/">${escapeHtml(w.branch.replace(/^refs\/heads\//, ''))}</a>` : w.detached ? html`detached <code>${shortSha(w.head)}</code>` : w.bare ? html`<span class="badge">bare</span>` : '—'}</td>
+<td>${w.branch ? html`<a href="/${escapeRepoId(repo.id)}/-/tree/${encodeRef(w.branch.replace(/^refs\/heads\//, ''))}/">${w.branch.replace(/^refs\/heads\//, '')}</a>` : w.detached ? html`detached <code>${shortSha(w.head)}</code>` : w.bare ? html`<span class="badge">bare</span>` : '—'}</td>
 <td class="small">${w.locked !== null ? html`<span class="badge">locked${w.locked ? `: ${w.locked}` : ''}</span>` : ''} ${w.prunable !== null ? html`<span class="badge">prunable${w.prunable ? `: ${w.prunable}` : ''}</span>` : ''}</td></tr>`;
   });
   const body = html`
@@ -119,8 +116,6 @@ ${child ? html`<div class="small"><a href="/${escapeRepoId(child.id)}">Open repo
 
 /** Nested + submodules page. */
 export async function nestedPage(state: AppState, repo: Repo): Promise<string> {
-  const base = `/${escapeRepoId(repo.id)}`;
-  void base;
   const head = await headInfo(repo);
   const ref = head.branch ?? head.sha ?? 'HEAD';
   const subs = repo.isBare ? [] : await listSubmodules(repo, ref).catch(() => []);
@@ -160,7 +155,7 @@ export async function reflogPage(state: AppState, repo: Repo, params: URLSearchP
   }
   const body = html`
 <div class="pagehead"><h1>Reflog</h1></div>
-<form method="get" class="toolbar"><label class="field"><span>Ref:</span><select name="ref"><option value="HEAD" ${refParam === 'HEAD' ? 'selected' : ''}>HEAD</option>${branches.map((b) => html`<option value="${escapeHtml(b.short)}" ${refParam === b.short ? 'selected' : ''}>${b.short}</option>`)}</select></label><button type="submit">Show</button></form>
+<form method="get" class="toolbar"><label class="field"><span>Ref:</span><select name="ref"><option value="HEAD" ${refParam === 'HEAD' ? 'selected' : ''}>HEAD</option>${branches.map((b) => html`<option value="${b.short}" ${refParam === b.short ? 'selected' : ''}>${b.short}</option>`)}</select></label><button type="submit">Show</button></form>
 <table class="datatable"><thead><tr><th>Selector</th><th>Action</th><th>Commit</th><th>Date</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="4" class="muted">No reflog entries (or ref unavailable).</td></tr>`}</tbody></table>`;
   return repoLayout(state, repo, 'Reflog', 'reflog', body);
 }
@@ -199,17 +194,17 @@ export async function aboutPage(state: AppState, repo: Repo): Promise<string> {
 <dt>License:</dt><dd>${tl.license ?? '—'}</dd>
 <dt>Topics:</dt><dd>${tl.topics.join(', ') || '—'}</dd>
 <dt>Flags:</dt><dd>${[flags.shallow ? 'shallow' : '', flags.partial ? 'partial' : '', flags.lfs ? 'LFS' : '', flags.sparse ? 'sparse' : ''].filter(Boolean).join(', ') || '—'}</dd>
-<dt>Shallow:</dt><dd>${isShallowR.ok ? escapeHtml(isShallowR.text.trim()) : '—'} · ${shallow.length} boundary commits${shallow.length ? html` ${shallow.slice(0, 20).map((s) => html`<code>${shortSha(s)}</code>`)}` : ''}</dd>
+<dt>Shallow:</dt><dd>${isShallowR.ok ? isShallowR.text.trim() : '—'} · ${shallow.length} boundary commits${shallow.length ? html` ${shallow.slice(0, 20).map((s) => html`<code>${shortSha(s)}</code>`)}` : ''}</dd>
 </dl></section>
 <section class="panesection"><h2>Objects</h2>
-<table class="datatable"><tbody>${Object.entries(co).map(([k, v]) => html`<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`)}</tbody></table>
+<table class="datatable"><tbody>${Object.entries(co).map(([k, v]) => html`<tr><td>${k}</td><td>${v}</td></tr>`)}</tbody></table>
 <h3>Pack files</h3>
-${packs.length ? html`<table class="datatable"><tbody>${packs.map((p) => html`<tr><td><code>${p.name}</code> ${copyButton(join(repo.commonDir, 'objects', 'pack', p.name), '')}</td><td>${fmtBytes(p.size)}</td><td>${p.keep ? '<span class="badge">.keep</span>' : ''} ${p.promisor ? '<span class="badge">.promisor</span>' : ''}</td></tr>`)}</tbody></table>` : '<p class="muted">No packs.</p>'}
+${packs.length ? html`<table class="datatable"><tbody>${packs.map((p) => html`<tr><td><code>${p.name}</code> ${copyButton(join(repo.commonDir, 'objects', 'pack', p.name), '')}</td><td>${fmtBytes(p.size)}</td><td>${p.keep ? html`<span class="badge">.keep</span>` : ''} ${p.promisor ? html`<span class="badge">.promisor</span>` : ''}</td></tr>`)}</tbody></table>` : html`<p class="muted">No packs.</p>`}
 </section>
-<section class="panesection"><h2>Config (redacted, read-only)</h2><pre class="configview">${escapeHtml(cfg)}</pre></section>
-<section class="panesection"><h2>info/exclude</h2><pre>${escapeHtml(exclude || '(empty)')}</pre></section>
-${gitattributes ? html`<section class="panesection"><h2>.gitattributes at HEAD</h2><pre>${escapeHtml(gitattributes)}</pre></section>` : ''}
-<section class="panesection"><h2>Hooks present</h2><div>${hooks.length ? hooks.map((h) => html`<code>${h}</code>`) : '<span class="muted">None (samples only).</span>'}</div></section>
-${extensions ? html`<section class="panesection"><h2>Extensions</h2><pre>${escapeHtml(extensions)}</pre></section>` : ''}`;
+<section class="panesection"><h2>Config (redacted, read-only)</h2><pre class="configview">${cfg}</pre></section>
+<section class="panesection"><h2>info/exclude</h2><pre>${exclude || '(empty)'}</pre></section>
+${gitattributes ? html`<section class="panesection"><h2>.gitattributes at HEAD</h2><pre>${gitattributes}</pre></section>` : ''}
+<section class="panesection"><h2>Hooks present</h2><div>${hooks.length ? hooks.map((h) => html`<code>${h}</code>`) : html`<span class="muted">None (samples only).</span>`}</div></section>
+${extensions ? html`<section class="panesection"><h2>Extensions</h2><pre>${extensions}</pre></section>` : ''}`;
   return repoLayout(state, repo, 'About', 'about', body);
 }

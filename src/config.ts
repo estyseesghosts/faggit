@@ -1,4 +1,5 @@
 /** Configuration loading and CLI parsing. */
+import { homedir } from 'node:os';
 
 export interface Config {
   root: string;
@@ -45,9 +46,12 @@ Usage: gitshelf [options]
 
 /** Returns default configuration. */
 export function defaultConfig(): Config {
-  const home = process.env.HOME ?? '/root';
+  // Prefer $HOME, else the passwd-entry home; never assume /root. When no
+  // home is known at all, fall back to paths relative to the cwd.
+  const home = process.env.HOME || homedir();
+  const underHome = (rel: string): string => (home ? `${home}/${rel}` : rel);
   return {
-    root: `${home}/workdir`,
+    root: underHome('workdir'),
     port: 7777,
     depth: 6,
     ignore: [...DEFAULT_IGNORE],
@@ -56,9 +60,9 @@ export function defaultConfig(): Config {
     editorUrl: '',
     hostMap: {},
     archived: [],
-    cacheDir: `${home}/.cache/gitshelf`,
+    cacheDir: underHome('.cache/gitshelf'),
     noDiskCache: false,
-    configFile: `${home}/.config/gitshelf/config.json`,
+    configFile: underHome('.config/gitshelf/config.json'),
     open: false,
     maxBlobBytes: 2 * 1024 * 1024,
     maxDiffBytes: 512 * 1024,
@@ -69,32 +73,52 @@ export function defaultConfig(): Config {
 
 type JsonRecord = Record<string, unknown>;
 
+/** Validated string->string record; entries with non-string values are dropped. */
+function stringRecord(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === 'string' && v !== '') out[k] = v;
+  }
+  return out;
+}
+
 /** Applies known JSON keys onto config. */
 function applyJson(cfg: Config, data: JsonRecord): void {
-  const str = (k: string): string | undefined => (typeof data[k] === 'string' ? (data[k] as string) : undefined);
-  const num = (k: string): number | undefined => (typeof data[k] === 'number' ? (data[k] as number) : undefined);
-  const arr = (k: string): string[] | undefined =>
-    Array.isArray(data[k]) ? (data[k] as unknown[]).filter((x): x is string => typeof x === 'string') : undefined;
-  if (str('root')) cfg.root = str('root') as string;
-  if (num('port') !== undefined) cfg.port = num('port') as number;
-  if (num('depth') !== undefined) cfg.depth = num('depth') as number;
-  if (arr('ignore')) cfg.ignore = arr('ignore') as string[];
-  if (num('rescanInterval') !== undefined) cfg.rescanInterval = num('rescanInterval') as number;
-  if (num('rescan-interval') !== undefined) cfg.rescanInterval = num('rescan-interval') as number;
-  if (arr('me')) cfg.me = arr('me') as string[];
-  if (str('editorUrl')) cfg.editorUrl = str('editorUrl') as string;
-  if (str('editor-url')) cfg.editorUrl = str('editor-url') as string;
-  if (arr('archived')) cfg.archived = arr('archived') as string[];
-  if (str('cacheDir')) cfg.cacheDir = str('cacheDir') as string;
-  if (str('cache-dir')) cfg.cacheDir = str('cache-dir') as string;
+  const str = (k: string): string | undefined => {
+    const v = data[k];
+    return typeof v === 'string' ? v : undefined;
+  };
+  const num = (k: string): number | undefined => {
+    const v = data[k];
+    return typeof v === 'number' ? v : undefined;
+  };
+  const arr = (k: string): string[] | undefined => {
+    const v = data[k];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined;
+  };
+  const root = str('root'); if (root) cfg.root = root;
+  const port = num('port'); if (port !== undefined) cfg.port = port;
+  const depth = num('depth'); if (depth !== undefined) cfg.depth = depth;
+  const ignore = arr('ignore'); if (ignore) cfg.ignore = ignore;
+  const rescanInterval = num('rescanInterval'); if (rescanInterval !== undefined) cfg.rescanInterval = rescanInterval;
+  const rescanIntervalAlt = num('rescan-interval'); if (rescanIntervalAlt !== undefined) cfg.rescanInterval = rescanIntervalAlt;
+  const me = arr('me'); if (me) cfg.me = me;
+  const editorUrl = str('editorUrl'); if (editorUrl) cfg.editorUrl = editorUrl;
+  const editorUrlAlt = str('editor-url'); if (editorUrlAlt) cfg.editorUrl = editorUrlAlt;
+  const archived = arr('archived'); if (archived) cfg.archived = archived;
+  const cacheDir = str('cacheDir'); if (cacheDir) cfg.cacheDir = cacheDir;
+  const cacheDirAlt = str('cache-dir'); if (cacheDirAlt) cfg.cacheDir = cacheDirAlt;
+  const maxBlobBytes = num('maxBlobBytes'); if (maxBlobBytes !== undefined) cfg.maxBlobBytes = maxBlobBytes;
+  const maxDiffBytes = num('maxDiffBytes'); if (maxDiffBytes !== undefined) cfg.maxDiffBytes = maxDiffBytes;
+  const gitTimeoutMs = num('gitTimeoutMs'); if (gitTimeoutMs !== undefined) cfg.gitTimeoutMs = gitTimeoutMs;
+  const maxGitConcurrency = num('maxGitConcurrency'); if (maxGitConcurrency !== undefined) cfg.maxGitConcurrency = maxGitConcurrency;
   if (data['noDiskCache'] === true || data['no-disk-cache'] === true) cfg.noDiskCache = true;
   if (data['open'] === true) cfg.open = true;
-  if (data['hostMap'] && typeof data['hostMap'] === 'object') {
-    cfg.hostMap = { ...(data['hostMap'] as JsonRecord) } as Record<string, string>;
-  }
-  if (data['hosts'] && typeof data['hosts'] === 'object') {
-    Object.assign(cfg.hostMap, data['hosts'] as JsonRecord);
-  }
+  const hostMap = stringRecord(data['hostMap']);
+  if (hostMap) cfg.hostMap = { ...hostMap };
+  const hosts = stringRecord(data['hosts']);
+  if (hosts) Object.assign(cfg.hostMap, hosts);
 }
 
 /** Parses CLI args into a Config merged over file config and defaults. */
@@ -102,20 +126,44 @@ export async function loadConfig(argv: string[]): Promise<Config> {
   const cfg = defaultConfig();
   // Find explicit --config first.
   let configFile = cfg.configFile;
+  let explicitConfig = false;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--config' && argv[i + 1]) configFile = argv[i + 1];
+    if (argv[i] === '--config') {
+      const v = argv[i + 1];
+      if (v !== undefined && !v.startsWith('--')) {
+        configFile = v;
+        explicitConfig = true;
+      }
+    }
   }
   cfg.configFile = configFile;
-  try {
-    const text = await Bun.file(configFile).text();
-    const parsed: unknown = JSON.parse(text);
-    if (parsed && typeof parsed === 'object') applyJson(cfg, parsed as JsonRecord);
-  } catch {
-    // No config file: fine.
+  // A missing default config is fine; a missing explicit one, an unreadable
+  // file, malformed JSON, or a non-object document are errors (distinguishable
+  // from "no config").
+  const configBlob = Bun.file(configFile);
+  if (await configBlob.exists()) {
+    let text: string;
+    try {
+      text = await configBlob.text();
+    } catch (err) {
+      throw new Error(`Failed to read config file ${configFile}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      throw new Error(`Invalid JSON in config file ${configFile}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Invalid config in ${configFile}: expected a JSON object`);
+    }
+    applyJson(cfg, parsed as JsonRecord);
+  } else if (explicitConfig) {
+    throw new Error(`Config file not found: ${configFile}`);
   }
   const next = (i: number, flag: string): string => {
     const v = argv[i + 1];
-    if (v === undefined) throw new Error(`Missing value for ${flag}`);
+    if (v === undefined || v.startsWith('--') || v === '-h') throw new Error(`Missing value for ${flag}`);
     return v;
   };
   for (let i = 0; i < argv.length; i++) {
@@ -130,23 +178,29 @@ export async function loadConfig(argv: string[]): Promise<Config> {
       case '--editor-url': cfg.editorUrl = next(i, a); i++; break;
       case '--archived': cfg.archived.push(next(i, a)); i++; break;
       case '--cache-dir': cfg.cacheDir = next(i, a); i++; break;
-      case '--config': i++; break;
+      case '--config': next(i, a); i++; break;
       case '--no-disk-cache': cfg.noDiskCache = true; break;
       case '--open': cfg.open = true; break;
       case '--host-map': {
         const v = next(i, a); i++;
         const eq = v.indexOf('=');
-        if (eq > 0) cfg.hostMap[v.slice(0, eq)] = v.slice(eq + 1);
+        if (eq <= 0 || eq === v.length - 1) throw new Error(`Invalid --host-map: ${v} (expected host=type)`);
+        cfg.hostMap[v.slice(0, eq)] = v.slice(eq + 1);
         break;
       }
       case '--help': case '-h': break;
       default:
-        if (a.startsWith('--')) throw new Error(`Unknown flag: ${a}`);
-        break;
+        if (a.startsWith('-')) throw new Error(`Unknown flag: ${a}`);
+        throw new Error(`Unexpected argument: ${a}`);
     }
   }
   if (!Number.isInteger(cfg.port) || cfg.port < 0 || cfg.port > 65535) throw new Error(`Invalid --port: ${cfg.port}`);
   if (!Number.isInteger(cfg.depth) || cfg.depth < 0) throw new Error(`Invalid --depth: ${cfg.depth}`);
+  if (!Number.isFinite(cfg.rescanInterval) || cfg.rescanInterval < 0) throw new Error(`Invalid --rescan-interval: ${cfg.rescanInterval}`);
+  if (!Number.isFinite(cfg.maxBlobBytes) || cfg.maxBlobBytes < 0) throw new Error(`Invalid maxBlobBytes: ${cfg.maxBlobBytes}`);
+  if (!Number.isFinite(cfg.maxDiffBytes) || cfg.maxDiffBytes < 0) throw new Error(`Invalid maxDiffBytes: ${cfg.maxDiffBytes}`);
+  if (!Number.isFinite(cfg.gitTimeoutMs) || cfg.gitTimeoutMs < 0) throw new Error(`Invalid gitTimeoutMs: ${cfg.gitTimeoutMs}`);
+  if (!Number.isInteger(cfg.maxGitConcurrency) || cfg.maxGitConcurrency < 1) throw new Error(`Invalid maxGitConcurrency: ${cfg.maxGitConcurrency}`);
   return cfg;
 }
 
@@ -161,11 +215,24 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${out}$`);
 }
 
+/** Compiled-glob cache (patterns repeat on every scan); bounded. */
+const globCache = new Map<string, RegExp>();
+
+function cachedGlobToRegExp(glob: string): RegExp {
+  const hit = globCache.get(glob);
+  if (hit) return hit;
+  if (globCache.size >= 512) globCache.clear();
+  const re = globToRegExp(glob);
+  globCache.set(glob, re);
+  return re;
+}
+
 /** Tests a path/name against ignore globs and exact dir names. */
 export function matchesIgnore(name: string, relPath: string, patterns: string[]): boolean {
   for (const p of patterns) {
     if (p === name || p === relPath) return true;
-    if (globToRegExp(p).test(name) || globToRegExp(p).test(relPath)) return true;
+    const re = cachedGlobToRegExp(p);
+    if (re.test(name) || re.test(relPath)) return true;
   }
   return false;
 }

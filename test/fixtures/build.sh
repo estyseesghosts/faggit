@@ -1,18 +1,77 @@
 #!/usr/bin/env bash
+#
+# Builds the gitshelf test fixture repositories under a fixtures directory.
+#
+# Environment:
+#   GS_FIXTURES_DIR  Fixtures directory to (re)create. Defaults to
+#                    "${TMPDIR:-/tmp}/gitshelf-fixtures". Tests pass a fresh
+#                    mkdtemp directory here so runs are hermetic.
+#   TMPDIR           Base for the default fixtures directory.
+#
+# Side effects: removes and recreates GS_FIXTURES_DIR (guarded, see below)
+# and writes a .build-version stamp (cksum of this script) into it so
+# callers can detect stale fixtures after this script changes. Git identity
+# is configured only in a gitconfig file inside the fixtures directory
+# (GIT_CONFIG_GLOBAL); the developer's real global config is never touched.
+
 set -euo pipefail
-ROOT="${TMPDIR:-/tmp}/gitshelf-fixtures/root"
-OUTSIDE="${TMPDIR:-/tmp}/gitshelf-fixtures/outside-wt"
-rm -rf "${TMPDIR:-/tmp}/gitshelf-fixtures"
-mkdir -p "$ROOT"
+
+#######################################
+# Print an error message to STDERR.
+# Globals:
+#   None
+# Arguments:
+#   Message words, joined with spaces.
+# Outputs:
+#   Writes to STDERR.
+# Returns:
+#   0 (printing only).
+#######################################
+err() {
+  echo "[build-fixtures] $*" >&2
+}
+
+FIXTURES_DIR="${GS_FIXTURES_DIR:-${TMPDIR:-/tmp}/gitshelf-fixtures}"
+ROOT="${FIXTURES_DIR}/root"
+OUTSIDE="${FIXTURES_DIR}/outside-wt"
+export GIT_CONFIG_GLOBAL="${FIXTURES_DIR}/gitconfig"
+
+# Version stamp must be computed before any cd below (relative path).
+BUILD_STAMP="$(cksum "${BASH_SOURCE[0]}")"
+
+# Sanity guard before rm -rf: refuse anything that is not clearly a
+# dedicated gitshelf fixtures directory.
+if [[ -z "${FIXTURES_DIR}" || "${FIXTURES_DIR}" == "/" ]]; then
+  err "Refusing to remove '${FIXTURES_DIR}'"
+  exit 1
+fi
+if [[ -n "${HOME:-}" && "${FIXTURES_DIR}" == "${HOME}" ]]; then
+  err "Refusing to remove home directory '${FIXTURES_DIR}'"
+  exit 1
+fi
+fixtures_base="$(basename "${FIXTURES_DIR}")"
+case "${fixtures_base}" in
+  gitshelf-fixtures|gitshelf-fixtures-*|gitshelf-routes-*)
+    ;;
+  *)
+    err "Refusing to remove '${FIXTURES_DIR}': unexpected directory name"
+    err "Expected a gitshelf-fixtures* or gitshelf-routes-* directory."
+    exit 1
+    ;;
+esac
+
+rm -rf "${FIXTURES_DIR}"
+mkdir -p "${ROOT}"
+
 export GIT_AUTHOR_NAME="Ada Dev" GIT_AUTHOR_EMAIL="ada@example.com"
 export GIT_COMMITTER_NAME="Ada Dev" GIT_COMMITTER_EMAIL="ada@example.com"
-export GIT_CONFIG_NOSYSTEM=1 HOME="${HOME:-/root}"
-git config --global user.email "ada@example.com" 2>/dev/null || true
-git config --global user.name "Ada Dev" 2>/dev/null || true
-git config --global init.defaultBranch main 2>/dev/null || true
-git config --global protocol.file.allow always 2>/dev/null || true
+export GIT_CONFIG_NOSYSTEM=1
 
-commit_all() { git add -A && git commit -q -m "${1:-commit}" || true; }
+# Fixture-local global config: identity + defaults, never the real ~/.gitconfig.
+git config --file "${GIT_CONFIG_GLOBAL}" user.email "ada@example.com"
+git config --file "${GIT_CONFIG_GLOBAL}" user.name "Ada Dev"
+git config --file "${GIT_CONFIG_GLOBAL}" init.defaultBranch main
+git config --file "${GIT_CONFIG_GLOBAL}" protocol.file.allow always
 
 # --- alpha: main feature-rich repo ---
 mkdir -p "$ROOT/alpha/src" "$ROOT/alpha/-"
@@ -33,6 +92,7 @@ printf 'print("hello")\n' > src/app.py
 printf 'a,b\n1,2\n3,4\n' > data.csv
 printf '{"a": 1, "b": [1,2,3]}\n' > data.json
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>\n' > img.svg
+printf '<!doctype html>\n<html><head><title>Fixture page</title><script>alert(1)</script></head><body><h1>Fixture HTML page</h1></body></html>\n' > page.html
 printf '%%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' > doc.pdf
 python3 -c "import sys; sys.stdout.buffer.write(b'\\x89PNG\\r\\n\\x1a\\n' + b'\\x00'*32)" > img.png
 printf 'version https://git-lfs.github.com/spec/v1\noid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 1234\n' > lfsfile.bin
@@ -44,6 +104,10 @@ printf '*.gen linguist-generated=true\nsrc/*.dat linguist-language=Python\n' > .
 printf 'x\n' > "./-/dashfile.txt"
 printf '{"cells":[{"cell_type":"markdown","source":["# Hi\\n"]},{"cell_type":"code","source":["print(1)"],"outputs":[{"text":"1\\n"}]}]}\n' > nb.ipynb
 printf 'secret log\n' > app.log
+printf 'SECRETTOKEN123\n' > secret-token.txt
+# The token file must never be committed (redaction tests scan for it);
+# keep it untracked-but-ignored so crawls would expose a leak.
+printf 'secret-token.txt\n' >> .gitignore
 git add -A; git commit -qm "Initial alpha commit with a long subject"
 # LFS local object for lfspresent
 mkdir -p .git/lfs/objects/bb/bb
@@ -66,11 +130,14 @@ git merge -q --no-ff feature/a/b -m "Merge feature/a/b"
 git checkout -qb octo1; printf 'o1\n' > octo1.txt; git add -A; git commit -qm "octo1"
 git checkout -qb octo2 main; printf 'o2\n' > octo2.txt; git add -A; git commit -qm "octo2"
 git checkout -q main
-git merge -q octo1 octo2 -m "Octopus merge" || true
+if ! git merge -q octo1 octo2 -m "Octopus merge"; then
+  err "Octopus merge failed; alpha fixture is incomplete"
+  exit 1
+fi
 # tags: branch and tag both named v1, annotated + lightweight
 git branch v1
 git tag v1
-git tag -a v1.0 -m "Release 1.0" 
+git tag -a v1.0 -m "Release 1.0"
 git tag light
 # remotes with token + custom host + FETCH_HEAD
 git remote add origin https://user:SECRETTOKEN123@github.com/owner/alpha.git
@@ -78,7 +145,7 @@ git remote add corp https://git.corp.example/team/alpha.git
 git remote add gl https://gitlab.com/owner/glalpha.git
 HEAD_SHA=$(git rev-parse HEAD)
 printf '%s\t\tbranch main of https://user:SECRETTOKEN123@github.com/owner/alpha.git\n' "$HEAD_SHA" > .git/FETCH_HEAD
-# 200 commits linear on a side branch then merge? Keep on main via empty commits altering counter file
+# 200 commits linear on main via empty commits altering counter file
 python3 - <<'PY'
 import subprocess
 for i in range(200):
@@ -86,35 +153,59 @@ for i in range(200):
     subprocess.run(["git","add","counter.txt"],check=True)
     subprocess.run(["git","commit","-q","-m",f"Counter {i}"],check=True, env={**__import__('os').environ})
 PY
-git update-ref refs/heads/v1 HEAD 2>/dev/null || true
+git update-ref refs/heads/v1 HEAD
 # stash with index + untracked parts
 printf 'staged change\n' >> src/core.ts; git add src/core.ts
 printf 'unstaged change\n' >> src/core.ts
 printf 'untracked stash file\n' > stash-untracked.txt
-git stash push -q -u -m "fixture stash" || true
-# dirty working tree: staged, modified, untracked, ignored, deleted, escaping symlink
+if ! git stash push -q -u -m "fixture stash"; then
+  err "git stash push failed; alpha fixture is incomplete"
+  exit 1
+fi
+# dirty working tree: staged, modified, untracked, ignored, deleted,
+# escaping symlink. data.csv is removed from disk only, so status reports
+# it as deleted while the index entry remains.
 printf 'dirty staged\n' >> README.md; git add README.md
 printf 'dirty unstaged\n' >> src/core.ts
 printf 'new untracked\n' > untracked.txt
 printf 'x\n' > app.log
-git rm -q --cached data.csv 2>/dev/null || true
-# restore data.csv as deleted-on-disk tracked: remove file but keep index entry
-git checkout -q HEAD -- data.csv 2>/dev/null || true
+git checkout -q HEAD -- data.csv
 rm -f data.csv
-ln -s /etc/hostname escape-link 2>/dev/null || true
-ln -s src inside-link 2>/dev/null || true
+# Escaping symlink target lives OUTSIDE the fixture root with distinctive
+# contents, so route tests can prove the target bytes are never served.
+printf 'OUTSIDE-SECRET-CONTENTS-12345\n' > "${FIXTURES_DIR}/outside-secret.txt"
+ln -s "${FIXTURES_DIR}/outside-secret.txt" escape-link
+ln -s src inside-link
 # nested repo (ignored by parent)
 mkdir -p nested-inner && cd nested-inner && git init -q -b main && printf 'inner\n' > inner.txt && git add -A && git commit -qm "Nested inner" && cd ..
 mkdir -p nested-inner/deep && cd nested-inner/deep && mkdir -p inner2 && cd inner2 && git init -q -b main && printf 'deep\n' > deep.txt && git add -A && git commit -qm "Deep nested" && cd "$ROOT/alpha"
 # linked worktrees inside and outside root
-git worktree add -q "$ROOT/alpha-wt" -b wtbranch 2>/dev/null || git worktree add -q "$ROOT/alpha-wt" HEAD
-git worktree add -q "$OUTSIDE" -b outsidewt 2>/dev/null || true
+if ! git worktree add -q "$ROOT/alpha-wt" -b wtbranch; then
+  git worktree add -q "$ROOT/alpha-wt" HEAD
+fi
+if [[ ! -e "$ROOT/alpha-wt/.git" ]]; then
+  err "Linked worktree alpha-wt was not created"
+  exit 1
+fi
+if ! git worktree add -q "$OUTSIDE" -b outsidewt; then
+  git worktree add -q "$OUTSIDE" HEAD
+fi
+if [[ ! -e "$OUTSIDE/.git" ]]; then
+  err "Outside worktree was not created"
+  exit 1
+fi
 
 # --- empty repo ---
 mkdir -p "$ROOT/empty" && cd "$ROOT/empty" && git init -q -b main
 
 # --- bare repo (clone --bare from alpha) ---
-git clone -q --bare "$ROOT/alpha" "$ROOT/alpha.git" 2>/dev/null || (mkdir -p "$ROOT/alpha.git" && cd "$ROOT/alpha.git" && git init -q --bare)
+if ! git clone -q --bare "$ROOT/alpha" "$ROOT/alpha.git"; then
+  mkdir -p "$ROOT/alpha.git" && cd "$ROOT/alpha.git" && git init -q --bare
+fi
+if [[ ! -d "$ROOT/alpha.git/objects" ]]; then
+  err "Bare alpha.git fixture was not created"
+  exit 1
+fi
 
 # --- detached HEAD repo ---
 mkdir -p "$ROOT/detached" && cd "$ROOT/detached" && git init -q -b main
@@ -127,6 +218,8 @@ mkdir -p "$ROOT/conflict" && cd "$ROOT/conflict" && git init -q -b main
 printf 'base\n' > f.txt && git add -A && git commit -qm base
 git checkout -qb other && printf 'other\n' > f.txt && git add -A && git commit -qm other
 git checkout -q main && printf 'main\n' > f.txt && git add -A && git commit -qm mainc
+# Intentional best-effort: this merge must conflict (exit non-zero) to
+# leave the repo mid-merge; a clean merge would break the fixture.
 git merge other || true
 
 # --- rebase in progress ---
@@ -134,21 +227,47 @@ mkdir -p "$ROOT/rebasing" && cd "$ROOT/rebasing" && git init -q -b main
 printf 'base\n' > f.txt && git add -A && git commit -qm base
 git checkout -qb topic && printf 'topic\n' > f.txt && git add -A && git commit -qm topic
 git checkout -q main && printf 'main\n' > f.txt && git add -A && git commit -qm mainc
-git checkout -q topic && (git rebase main || true)
+git checkout -q topic
+# Intentional best-effort: this rebase must stop on conflict (exit
+# non-zero) to leave the repo mid-rebase.
+git rebase main || true
 
 # --- parent with submodules (initialized + uninitialized) ---
 mkdir -p "$ROOT/subsrc" && cd "$ROOT/subsrc" && git init -q -b main && printf 'sub\n' > s.txt && git add -A && git commit -qm subcommit
 mkdir -p "$ROOT/parent" && cd "$ROOT/parent" && git init -q -b main
 printf 'parent\n' > p.txt && git add -A && git commit -qm parentinit
-git -c protocol.file.allow=always submodule add -q "$ROOT/subsrc" submod 2>/dev/null || true
-git -c protocol.file.allow=always submodule add -q "$ROOT/subsrc" submod2 2>/dev/null || true
-git commit -qam "add submodules" || true
-git submodule deinit -q submod2 2>/dev/null || true
+if ! git -c protocol.file.allow=always submodule add -q \
+    "$ROOT/subsrc" submod; then
+  err "Submodule add (submod) failed; parent fixture is incomplete"
+  exit 1
+fi
+if ! git -c protocol.file.allow=always submodule add -q \
+    "$ROOT/subsrc" submod2; then
+  err "Submodule add (submod2) failed; parent fixture is incomplete"
+  exit 1
+fi
+git commit -qam "add submodules"
+git submodule deinit -q submod2
 
 # --- shallow + partial clones ---
-git clone -q --depth 1 "file://$ROOT/alpha" "$ROOT/shallow" 2>/dev/null || true
+if ! git clone -q --depth 1 "file://$ROOT/alpha" "$ROOT/shallow"; then
+  err "Shallow clone failed; shallow fixture is incomplete"
+  exit 1
+fi
+if [[ ! -f "$ROOT/shallow/.git/shallow" ]]; then
+  err "Shallow clone has no .git/shallow file"
+  exit 1
+fi
 git -C "$ROOT/alpha" config uploadpack.allowFilter true
-git -c uploadpack.allowFilter=true clone -q --filter=blob:none --no-checkout "file://$ROOT/alpha" "$ROOT/partial" 2>/dev/null || true
+if ! git -c uploadpack.allowFilter=true clone -q --filter=blob:none \
+    --no-checkout "file://$ROOT/alpha" "$ROOT/partial"; then
+  err "Partial clone failed; partial fixture is incomplete"
+  exit 1
+fi
+if [[ ! -e "$ROOT/partial/.git" ]]; then
+  err "Partial clone was not created"
+  exit 1
+fi
 
 # --- weird names repo ---
 mkdir -p "$ROOT/weird" && cd "$ROOT/weird" && git init -q -b main
@@ -161,7 +280,7 @@ mkdir -p "./-"
 printf 'dashdir\n' > "./-/inside.txt"
 printf 'x\n' > big.txt
 python3 -c "open('huge.txt','w').write('line\\n'*100000)"
-git add -A && git commit -qm "weird names" || true
+git add -A && git commit -qm "weird names"
 
 # --- dash segment repo: root/-/dashrepo ---
 mkdir -p "$ROOT/-/dashrepo" && cd "$ROOT/-/dashrepo" && git init -q -b main && printf 'dashrepo\n' > d.txt && git add -A && git commit -qm dashrepo
@@ -183,5 +302,9 @@ for i in range(10000):
 out.close(); proc.wait()
 PY
 
-# --- repo with custom-host remote already in alpha; ensure file:// remote on shallow doesn't break ---
+# Version stamp: "<cksum crc> <cksum bytes>" of this script.
+read -r stamp_crc stamp_bytes _ <<<"${BUILD_STAMP}"
+printf '%s %s\n' "${stamp_crc}" "${stamp_bytes}" \
+  > "${FIXTURES_DIR}/.build-version"
+
 echo "Fixtures built at $ROOT"

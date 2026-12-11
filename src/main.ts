@@ -32,7 +32,7 @@ async function buildHljsJs(): Promise<string> {
     throw new Error(result.logs.map((l) => l.message).join('\n'));
   }
   const blob = result.outputs[0];
-  if (!blob) return '';
+  if (!blob) throw new Error('HLJS build produced no output');
   return await blob.text();
 }
 
@@ -51,16 +51,22 @@ export async function createState(rootArg?: string): Promise<AppState> {
   try { config.root = await realpath(config.root); } catch { /* discover will surface */ }
   const [appJs, hljsJs] = await Promise.all([buildClientJs(), buildHljsJs()]);
   const pub = join(import.meta.dir, 'public');
-  const readPub = async (name: string): Promise<string> => { try { return await Bun.file(join(pub, name)).text(); } catch { return ''; } };
+  // Fail fast on missing assets instead of silently serving empty CSS/SVG.
+  const readPub = async (name: string): Promise<string> => {
+    const path = join(pub, name);
+    const file = Bun.file(path);
+    if (!(await file.exists())) throw new Error(`Missing public asset: ${name} (expected at ${path})`);
+    return await file.text();
+  };
   const [appCss, hljsCss, iconsSvg] = await Promise.all([readPub('app.css'), readPub('hljs.css'), readPub('icons.svg')]);
-  const staticHash = await hashOf(appJs + hljsJs + appCss + hljsCss);
+  const staticHash = await hashOf([appJs, hljsJs, appCss, hljsCss, iconsSvg].join('\n'));
   const email = await globalEmail();
   const meEmails = [...config.me];
   if (email && !meEmails.map((e) => e.toLowerCase()).includes(email.toLowerCase())) meEmails.push(email);
   const state: AppState = {
     config, repos: [], byId: new Map(), byWorktree: new Map(),
     cache: new LruCache<unknown>(256 * 1024 * 1024),
-    fingerprintMemo: new Map(), statusMemo: new Map(),
+    fingerprintMemo: new Map(),
     lastScan: new Date(0), appJs, hljsJs, appCss, hljsCss, iconsSvg, staticHash,
     meEmails, scanCount: 0,
   };
@@ -68,7 +74,7 @@ export async function createState(rootArg?: string): Promise<AppState> {
 }
 
 /** Starts server; exported for tests. */
-export async function startServer(state?: AppState): Promise<{ server: ReturnType<typeof Bun.serve>; state: AppState }> {
+export async function startServer(state?: AppState): Promise<{ server: ReturnType<typeof Bun.serve>; state: AppState; close: () => Promise<void> }> {
   const st = state ?? (await createState());
   const gitVersion = await checkGitVersion();
   console.log(`gitshelf 0.1.0`);
@@ -105,38 +111,59 @@ export async function startServer(state?: AppState): Promise<{ server: ReturnTyp
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(`Failed to start on 127.0.0.1:${st.config.port} — is the port already in use? (${msg})`);
   }
+  // With port 0 the OS picks the port; record it so the Host check can
+  // enforce it (checkRequest treats 0 as "unknown" and skips the check).
+  if (server.port !== undefined) st.config.port = server.port;
   console.log(`Serving at http://127.0.0.1:${server.port}/`);
   if (st.config.open) openBrowser(`http://127.0.0.1:${server.port}/`);
-  // Rescan interval + fs.watch debounce.
-  if (st.config.rescanInterval > 0) {
-    setInterval(() => {
-      void discover(st)
-        .then(() => saveWarm())
-        .catch(() => undefined);
-    }, st.config.rescanInterval * 1000);
-  }
-  try {
-    const watcher = watch(st.config.root, { recursive: false }, () => {
-      // Debounced rescan handled by timeout below.
-      scheduleRescan();
-    });
-    watcher.on('error', () => undefined);
-  } catch { /* watch unavailable */ }
+  // Rescan interval + fs.watch debounce. Every handle is stored so close()
+  // can tear this instance down instead of accumulating timers/watchers/
+  // signal listeners on each startServer() call.
+  const saveWarm = async (): Promise<void> => {
+    if (st.config.noDiskCache) return;
+    try {
+      await saveWarmSummaries(st.config.cacheDir, st.cache);
+    } catch { /* ignore */ }
+  };
   let rescanTimer: ReturnType<typeof setTimeout> | null = null;
   function scheduleRescan(): void {
     if (rescanTimer) clearTimeout(rescanTimer);
     rescanTimer = setTimeout(() => { void discover(st).catch(() => undefined); }, 2000);
   }
-  const saveWarm = async (): Promise<void> => {
-    if (st.config.noDiskCache) return;
-    try {
-      const n = await saveWarmSummaries(st.config.cacheDir, st.cache);
-      void n;
-    } catch { /* ignore */ }
-  };
-  process.on('SIGINT', () => { void saveWarm().finally(() => process.exit(0)); });
-  process.on('SIGTERM', () => { void saveWarm().finally(() => process.exit(0)); });
-  return { server, state: st };
+  let interval: ReturnType<typeof setInterval> | null = null;
+  if (st.config.rescanInterval > 0) {
+    interval = setInterval(() => {
+      void discover(st)
+        .then(() => saveWarm())
+        .catch(() => undefined);
+    }, st.config.rescanInterval * 1000);
+  }
+  let watcher: ReturnType<typeof watch> | null = null;
+  try {
+    watcher = watch(st.config.root, { recursive: false }, () => {
+      scheduleRescan();
+    });
+    watcher.on('error', () => undefined);
+  } catch { watcher = null; /* watch unavailable */ }
+  let closed = false;
+  function onSignal(): void {
+    void saveWarm()
+      .catch(() => undefined)
+      .finally(() => { void close().finally(() => process.exit(0)); });
+  }
+  async function close(): Promise<void> {
+    if (closed) return;
+    closed = true;
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    if (interval) { clearInterval(interval); interval = null; }
+    if (rescanTimer) { clearTimeout(rescanTimer); rescanTimer = null; }
+    if (watcher) { watcher.close(); watcher = null; }
+    try { await server.stop(); } catch { /* already stopped */ }
+  }
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  return { server, state: st, close };
 }
 
 /** CLI entry. */

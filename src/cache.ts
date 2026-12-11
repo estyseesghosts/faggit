@@ -1,6 +1,13 @@
 /** In-memory LRU cache plus optional on-disk warm cache (only writer). */
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rename, unlink } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
+
+/** Upper bound on warm.json size accepted on load (larger files are ignored). */
+const MAX_WARM_FILE_BYTES = 32 * 1024 * 1024;
+/** Upper bound on warm entries accepted on load. */
+const MAX_WARM_ENTRIES = 10000;
+/** Upper bound on summed (recomputed) warm entry sizes accepted on load. */
+const MAX_WARM_TOTAL_BYTES = 256 * 1024 * 1024;
 
 interface Entry<T> { value: T; bytes: number; }
 
@@ -9,7 +16,9 @@ export class LruCache<T> {
   private map = new Map<string, Entry<T>>();
   private total = 0;
   readonly maxBytes: number;
-  constructor(maxBytes: number) { this.maxBytes = maxBytes; }
+  constructor(maxBytes: number) {
+    this.maxBytes = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : 0;
+  }
   get(key: string): T | undefined {
     const e = this.map.get(key);
     if (!e) return undefined;
@@ -17,12 +26,26 @@ export class LruCache<T> {
     this.map.set(key, e);
     return e.value;
   }
+  /** Returns the value only if it satisfies guard; otherwise undefined (no cast needed by callers). */
+  getValidated<U>(key: string, guard: (value: unknown) => value is U): U | undefined {
+    const e = this.map.get(key);
+    if (!e) return undefined;
+    const value: unknown = e.value;
+    if (!guard(value)) return undefined;
+    this.map.delete(key);
+    this.map.set(key, e);
+    return value;
+  }
   set(key: string, value: T, bytes: number): void {
+    // Validate before mutating: an oversize/invalid update must neither
+    // evict the existing entry nor poison the running total (NaN/negative).
+    if (!Number.isFinite(bytes) || bytes < 0) return;
+    if (bytes > this.maxBytes) return;
     const old = this.map.get(key);
     if (old) { this.total -= old.bytes; this.map.delete(key); }
-    if (bytes > this.maxBytes) return;
     while (this.total + bytes > this.maxBytes && this.map.size > 0) {
-      const first = this.map.keys().next().value as string;
+      const first = this.map.keys().next().value;
+      if (first === undefined) break;
       const ev = this.map.get(first);
       if (ev) this.total -= ev.bytes;
       this.map.delete(first);
@@ -45,7 +68,10 @@ export class LruCache<T> {
 /** Approximate byte size of a value for LRU accounting. */
 export function approxBytes(value: unknown): number {
   if (typeof value === 'string') return value.length * 2;
-  try { return JSON.stringify(value).length; } catch { return 1024; }
+  try {
+    const text: unknown = JSON.stringify(value);
+    return typeof text === 'string' ? text.length : 1024;
+  } catch { return 1024; }
 }
 
 function ensureInside(dir: string, file: string): string {
@@ -57,18 +83,27 @@ function ensureInside(dir: string, file: string): string {
   return abs;
 }
 
-/** Persists warm-cache JSON under cacheDir only. */
+/** Persists warm-cache JSON under cacheDir only, atomically via tmp+rename. */
 export async function saveWarmCache(dir: string, name: string, data: unknown): Promise<void> {
   const abs = ensureInside(dir, name);
   await mkdir(dir, { recursive: true });
-  await Bun.write(abs, JSON.stringify(data));
+  const tmp = `${abs}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    await Bun.write(tmp, JSON.stringify(data));
+    await rename(tmp, abs);
+  } catch (err) {
+    await unlink(tmp).catch(() => undefined);
+    throw err;
+  }
 }
 
-/** Loads warm-cache JSON from cacheDir only. */
+/** Loads warm-cache JSON from cacheDir only; oversize files are ignored. */
 export async function loadWarmCache(dir: string, name: string): Promise<unknown> {
   const abs = ensureInside(dir, name);
   try {
-    const text = await Bun.file(abs).text();
+    const file = Bun.file(abs);
+    if (file.size > MAX_WARM_FILE_BYTES) return undefined;
+    const text = await file.text();
     const parsed: unknown = JSON.parse(text);
     return parsed;
   } catch {
@@ -88,14 +123,23 @@ export interface WarmCacheData {
 
 /** True for values shaped like a persisted RepoSummary. */
 export function isWarmSummaryValue(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const o = value as Record<string, unknown>;
+  const isFiniteNum = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+  const isNullableNum = (v: unknown): boolean => v === undefined || isFiniteNum(v);
+  const isNullableStr = (v: unknown): boolean => v === undefined || v === null || typeof v === 'string';
+  const topics = o['topics'];
+  const spark = o['spark'];
   return typeof o['description'] === 'string'
-    && Array.isArray(o['topics'])
-    && typeof o['branchCount'] === 'number'
-    && typeof o['tagCount'] === 'number'
-    && typeof o['updated'] === 'number'
-    && Array.isArray(o['spark']);
+    && Array.isArray(topics) && topics.every((x) => typeof x === 'string')
+    && isFiniteNum(o['branchCount'])
+    && isFiniteNum(o['tagCount'])
+    && isFiniteNum(o['updated'])
+    && Array.isArray(spark) && spark.every((x) => isFiniteNum(x))
+    && isNullableStr(o['license']) && isNullableStr(o['language']) && isNullableStr(o['languageColor'])
+    && isNullableNum(o['dirty']) && isNullableNum(o['ahead']) && isNullableNum(o['behind'])
+    && isNullableNum(o['sizeBytes'])
+    && (o['shallow'] === undefined || typeof o['shallow'] === 'boolean');
 }
 
 /** Builds the warm-cache document from current summary entries only. */
@@ -111,21 +155,32 @@ export function buildWarmCacheData(cache: LruCache<unknown>, savedAt: string): W
 
 /** Validates an untrusted parsed warm-cache document. */
 export function parseWarmCacheData(raw: unknown): WarmCacheData | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   if (rec['version'] !== 1) return null;
-  if (typeof rec['savedAt'] !== 'string') return null;
-  if (!Array.isArray(rec['summaries'])) return null;
+  const savedAt = rec['savedAt'];
+  if (typeof savedAt !== 'string') return null;
+  const items = rec['summaries'];
+  if (!Array.isArray(items)) return null;
   const summaries: WarmSummaryEntry[] = [];
-  for (const item of rec['summaries'] as unknown[]) {
-    if (!item || typeof item !== 'object') continue;
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  for (const item of items) {
+    if (summaries.length >= MAX_WARM_ENTRIES) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const it = item as Record<string, unknown>;
-    if (typeof it['key'] !== 'string' || !(it['key'] as string).startsWith('summary:')) continue;
+    const key = it['key'];
+    if (typeof key !== 'string' || !key.startsWith('summary:') || seen.has(key)) continue;
     if (!isWarmSummaryValue(it['value'])) continue;
-    const bytes = typeof it['bytes'] === 'number' && it['bytes'] > 0 ? it['bytes'] : approxBytes(it['value']);
-    summaries.push({ key: it['key'] as string, value: it['value'], bytes });
+    // Never trust persisted byte counts (a corrupt bytes:1 would bypass the
+    // cache bound); recompute from the value and enforce the total cap.
+    const bytes = approxBytes(it['value']);
+    if (!Number.isFinite(bytes) || bytes < 0 || totalBytes + bytes > MAX_WARM_TOTAL_BYTES) continue;
+    seen.add(key);
+    totalBytes += bytes;
+    summaries.push({ key, value: it['value'], bytes });
   }
-  return { version: 1, savedAt: rec['savedAt'] as string, summaries };
+  return { version: 1, savedAt, summaries };
 }
 
 /** Persists current repo summaries to warm.json under cacheDir; returns count written. */

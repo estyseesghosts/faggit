@@ -7,6 +7,8 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "types": ["bun"],
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noEmit": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]

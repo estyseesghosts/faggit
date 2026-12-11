@@ -9,20 +9,41 @@ export const RAW_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style
 /** Result of security check. */
 export type SecurityCheck = { ok: true } | { ok: false; response: Response };
 
-/** Extracts hostname from Host header. */
-function hostName(req: Request): string {
-  const h = req.headers.get('host') ?? '';
-  return h.split(':')[0].toLowerCase();
+/** Splits the Host header into hostname and port ('' when absent). */
+function hostParts(req: Request): { name: string; port: string } {
+  const h = (req.headers.get('host') ?? '').trim().toLowerCase();
+  const idx = h.lastIndexOf(':');
+  if (idx < 0) return { name: h, port: '' };
+  return { name: h.slice(0, idx), port: h.slice(idx + 1) };
 }
 
-/** Checks Host allowlist, method, Sec-Fetch-Site. */
-export function checkRequest(req: Request): SecurityCheck {
+/** The one state-changing endpoint: rescan may be POSTed, never GET/HEAD. */
+const POST_PATH = '/_/rescan';
+
+/**
+ * Checks Host allowlist, method, Sec-Fetch-Site.
+ *
+ * SPEC §6 requires the Host allowlist `127.0.0.1:<port>` / `localhost:<port>`.
+ * The hostname check alone stops DNS-rebinding (an attacker site cannot set
+ * a loopback Host), but a mismatched port means the request was addressed to
+ * some other local service's port while claiming this origin, so when the
+ * configured port is known (non-zero) the Host port must equal it exactly.
+ * Port 0 means the OS chose an ephemeral port at serve time, which
+ * `checkRequest` cannot know; the hostname check still applies then.
+ * Everything is read-only GET/HEAD except POST /_/rescan (which refreshes
+ * in-memory discovery state — a side effect that must not ride on GET).
+ */
+export function checkRequest(req: Request, expectedPort?: number): SecurityCheck {
   const method = req.method;
-  if (method !== 'GET' && method !== 'HEAD') {
+  let pathname = '';
+  try { pathname = new URL(req.url).pathname; } catch { pathname = ''; }
+  const methodOk = method === 'GET' || method === 'HEAD' || (method === 'POST' && pathname === POST_PATH);
+  if (!methodOk) {
     return { ok: false, response: new Response('Method Not Allowed', { status: 405, headers: securityHeaders() }) };
   }
-  const hn = hostName(req);
-  if (hn !== '127.0.0.1' && hn !== 'localhost') {
+  const { name: hn, port: hostPort } = hostParts(req);
+  const portOk = expectedPort === undefined || expectedPort <= 0 || hostPort === String(expectedPort);
+  if ((hn !== '127.0.0.1' && hn !== 'localhost') || !portOk) {
     return { ok: false, response: new Response('Misdirected Request: Host not allowed', { status: 421, headers: securityHeaders() }) };
   }
   const fetchSite = req.headers.get('sec-fetch-site');

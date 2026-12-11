@@ -6,6 +6,7 @@ import { runGit } from './exec';
 import { targetOf, pathExists } from './repo';
 import { readBlobAt, decodeText } from './blob';
 import { configGet } from './remotes';
+import { listTree } from './tree';
 
 async function readHeadText(repo: Repo, ref: string, path: string): Promise<string | null> {
   const bytes = await readBlobAt(repo, ref, path);
@@ -62,65 +63,155 @@ export function normalizeLicenseField(raw: string): string {
 
 interface ManifestInfo { description: string; topics: string[]; license: string | null; homepage: string; }
 
+/** Parses JSON text into a plain object, or null when it is not an object. */
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function stringField(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  return typeof v === 'string' ? v : '';
+}
+
+function stringArrayField(obj: Record<string, unknown>, key: string): string[] {
+  const v = obj[key];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+
+/** License field as string or (composer-style) array of strings, normalized. */
+function licenseField(obj: Record<string, unknown>, key: string): string | null {
+  const v = obj[key];
+  if (typeof v === 'string' && v.trim()) return normalizeLicenseField(v);
+  if (Array.isArray(v)) {
+    const first = v.find((x): x is string => typeof x === 'string' && x.trim().length > 0);
+    if (first) return normalizeLicenseField(first);
+  }
+  return null;
+}
+
+/** Applies a package.json/composer.json-shaped object to manifest info. */
+function applyJsonManifest(info: ManifestInfo, obj: Record<string, unknown>, includeHomepage: boolean): void {
+  const description = stringField(obj, 'description');
+  if (description) info.description = description;
+  const keywords = stringArrayField(obj, 'keywords');
+  if (keywords.length > 0) info.topics = keywords;
+  const license = licenseField(obj, 'license');
+  if (license) info.license = license;
+  if (includeHomepage) {
+    const homepage = stringField(obj, 'homepage');
+    if (homepage) {
+      info.homepage = homepage;
+    } else {
+      const repo = obj['repository'];
+      if (repo && typeof repo === 'object' && !Array.isArray(repo)) {
+        info.homepage = stringField(repo as Record<string, unknown>, 'url');
+      }
+    }
+  }
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Text of a TOML section (up to the next section header). Section '' means
+ * the preamble before the first header. Section-aware extraction prevents
+ * e.g. a `description=` under [dependencies] from posing as the package
+ * description when the [package] section is parsed.
+ */
+function tomlSection(text: string, section: string): string {
+  if (!section) {
+    const idx = text.search(/^\s*\[/m);
+    return idx >= 0 ? text.slice(0, idx) : text;
+  }
+  const header = new RegExp(`^\\s*\\[${escapeRegExp(section)}\\]\\s*(#.*)?$`, 'm');
+  const m = header.exec(text);
+  if (!m) return '';
+  const rest = text.slice(m.index + m[0].length);
+  const next = rest.search(/^\s*\[/m);
+  return next >= 0 ? rest.slice(0, next) : rest;
+}
+
+function tomlStringField(sectionText: string, key: string): string {
+  const re = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*"([^"]*)"`, 'm');
+  const m = re.exec(sectionText);
+  return m ? (m[1] ?? '') : '';
+}
+
+function firstTomlStringField(sectionTexts: string[], key: string): string {
+  for (const sectionText of sectionTexts) {
+    const v = tomlStringField(sectionText, key);
+    if (v) return v;
+  }
+  return '';
+}
+
+function tomlStringArrayField(sectionText: string, key: string): string[] {
+  const re = new RegExp(`^\\s*${escapeRegExp(key)}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'm');
+  const m = re.exec(sectionText);
+  if (!m) return [];
+  return [...(m[1] ?? '').matchAll(/"([^"]+)"/g)].map((x) => x[1] ?? '').filter(Boolean);
+}
+
 async function manifestInfo(repo: Repo, ref: string): Promise<ManifestInfo> {
   const info: ManifestInfo = { description: '', topics: [], license: null, homepage: '' };
   // package.json
   const pkg = await readHeadText(repo, ref, 'package.json');
   if (pkg) {
-    try {
-      const j: unknown = JSON.parse(pkg);
-      if (j && typeof j === 'object') {
-        const o = j as Record<string, unknown>;
-        if (typeof o['description'] === 'string') info.description = o['description'] as string;
-        if (Array.isArray(o['keywords'])) info.topics = (o['keywords'] as unknown[]).filter((x): x is string => typeof x === 'string');
-        if (typeof o['license'] === 'string') info.license = normalizeLicenseField(o['license'] as string);
-        if (typeof o['homepage'] === 'string') info.homepage = o['homepage'] as string;
-        else if (o['repository'] && typeof o['repository'] === 'object') {
-          const rep = o['repository'] as Record<string, unknown>;
-          if (typeof rep['url'] === 'string') info.homepage = rep['url'] as string;
-        }
-      }
-    } catch { /* ignore */ }
+    const obj = parseJsonObject(pkg);
+    if (obj) applyJsonManifest(info, obj, true);
     if (info.description || info.license) return info;
   }
+  // Cargo.toml: package metadata lives in [package] (or [workspace.package]).
   const cargo = await readHeadText(repo, ref, 'Cargo.toml');
   if (cargo) {
-    const d = /^description\s*=\s*"([^"]*)"/m.exec(cargo);
-    if (d) info.description = d[1];
-    const kw = /^keywords\s*=\s*\[([^\]]*)\]/ms.exec(cargo);
-    if (kw) info.topics = [...kw[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    const lic = /^\s*license\s*=\s*"([^"]+)"/m.exec(cargo);
-    if (lic) info.license = normalizeLicenseField(lic[1]);
-    const hp = /^homepage\s*=\s*"([^"]+)"/m.exec(cargo);
-    if (hp) info.homepage = hp[1];
+    const scopes = [tomlSection(cargo, 'package'), tomlSection(cargo, 'workspace.package')];
+    if (!scopes[0]) scopes.push(tomlSection(cargo, ''));
+    info.description = firstTomlStringField(scopes, 'description');
+    for (const scope of scopes) {
+      const kw = tomlStringArrayField(scope, 'keywords');
+      if (kw.length > 0) { info.topics = kw; break; }
+    }
+    const lic = firstTomlStringField(scopes, 'license');
+    if (lic) info.license = normalizeLicenseField(lic);
+    info.homepage = firstTomlStringField(scopes, 'homepage');
     if (info.description || info.license) return info;
   }
+  // pyproject.toml: PEP 621 [project], falling back to Poetry's [tool.poetry].
   const py = await readHeadText(repo, ref, 'pyproject.toml');
   if (py) {
-    const d = /^\s*description\s*=\s*"([^"]*)"/m.exec(py);
-    if (d) info.description = d[1];
-    const lic = /^\s*license\s*=\s*\{[^}]*text\s*=\s*"([^"]+)"/m.exec(py) ?? /^\s*license\s*=\s*"([^"]+)"/m.exec(py);
-    if (lic) info.license = normalizeLicenseField(lic[1]);
-    if (info.description) return info;
+    const scopes = [tomlSection(py, 'project'), tomlSection(py, 'tool.poetry')];
+    info.description = firstTomlStringField(scopes, 'description');
+    for (const scope of scopes) {
+      const kw = tomlStringArrayField(scope, 'keywords');
+      if (kw.length > 0) { info.topics = kw; break; }
+    }
+    for (const scope of scopes) {
+      const tableLic = /^\s*license\s*=\s*\{[^}]*text\s*=\s*"([^"]+)"/m.exec(scope);
+      const plainLic = tableLic ? null : /^\s*license\s*=\s*"([^"]+)"/m.exec(scope);
+      const lic = (tableLic ?? plainLic)?.[1] ?? '';
+      if (lic) { info.license = normalizeLicenseField(lic); break; }
+    }
+    if (info.description || info.license) return info;
   }
+  // composer.json
   const composer = await readHeadText(repo, ref, 'composer.json');
   if (composer) {
-    try {
-      const j = JSON.parse(composer) as Record<string, unknown>;
-      if (typeof j['description'] === 'string') info.description = j['description'] as string;
-      if (Array.isArray(j['keywords'])) info.topics = (j['keywords'] as unknown[]).filter((x): x is string => typeof x === 'string');
-      if (typeof j['license'] === 'string') info.license = normalizeLicenseField(j['license'] as string);
-    } catch { /* ignore */ }
+    const obj = parseJsonObject(composer);
+    if (obj) applyJsonManifest(info, obj, false);
   }
   return info;
 }
 
-/** Top-level README-ish file names. */
-export const README_NAMES = ['README.md', 'README.markdown', 'README.rst', 'README.txt', 'README', 'readme.md', 'Readme.md'];
-
 /** Finds a README at ref root (case-insensitive). */
 export async function findReadme(repo: Repo, ref: string, dirPath = ''): Promise<string | null> {
-  const { listTree } = await import('./tree');
   const entries = await listTree(repo, ref, dirPath);
   for (const e of entries) {
     if (e.type !== 'file') continue;
@@ -166,7 +257,6 @@ export async function repoTopicsLicense(repo: Repo, ref: string | null): Promise
   const man = await manifestInfo(repo, ref);
   let license = man.license;
   if (!license) {
-    const { listTree } = await import('./tree');
     const entries = await listTree(repo, ref, '');
     for (const e of entries) {
       const u = e.name.toUpperCase();
@@ -206,11 +296,6 @@ export async function repoFlags(repo: Repo, ref: string | null): Promise<RepoFla
     hasHooks = hooks.some((h) => !h.endsWith('.sample'));
   } catch { hasHooks = false; }
   let operation: string | null = null;
-  const ops: Array<[string, string]> = [
-    ['MERGE_HEAD', 'Merge in progress'],
-    ['raw rebase marker', ''],
-  ];
-  void ops;
   if (await pathExists(join(repo.gitDir, 'MERGE_HEAD'))) operation = 'Merge in progress';
   else if (await pathExists(join(repo.gitDir, 'rebase-merge')) || await pathExists(join(repo.gitDir, 'rebase-apply'))) operation = 'Rebase in progress';
   else if (await pathExists(join(repo.gitDir, 'CHERRY_PICK_HEAD'))) operation = 'Cherry-pick in progress';
@@ -219,10 +304,23 @@ export async function repoFlags(repo: Repo, ref: string | null): Promise<RepoFla
   return { shallow, partial: promisor !== undefined, lfs, sparse, hasHooks, operation };
 }
 
+/** `count-objects -vH` values (known keys plus any future keys, all strings). */
+export interface CountObjectValues {
+  count?: string;
+  size?: string;
+  'in-pack'?: string;
+  packs?: string;
+  'size-pack'?: string;
+  'prune-packable'?: string;
+  garbage?: string;
+  'size-garbage'?: string;
+  [key: string]: string | undefined;
+}
+
 /** count-objects -vH parsed. */
-export async function countObjects(repo: Repo): Promise<Record<string, string>> {
+export async function countObjects(repo: Repo): Promise<CountObjectValues> {
   const r = await runGit(targetOf(repo), ['count-objects', '-vH']);
-  const out: Record<string, string> = {};
+  const out: CountObjectValues = {};
   if (r.ok) for (const line of r.text.split('\n')) {
     const i = line.indexOf(':');
     if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();

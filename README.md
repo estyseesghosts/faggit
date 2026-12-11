@@ -26,7 +26,7 @@ Then open <http://127.0.0.1:7777/>.
 
 ### Flags
 
-```
+```text
 --root <dir>            default ~/workdir
 --port <n>              default 7777 (fails clearly if in use)
 --depth <n>             default 6
@@ -39,6 +39,7 @@ Then open <http://127.0.0.1:7777/>.
 --cache-dir <dir> / --no-disk-cache
 --config <file>         JSON with the same keys; default ~/.config/gitshelf/config.json
 --open                  open the browser via xdg-open after start
+--help                  show this help
 ```
 
 There is no `--host` flag: the server binds `127.0.0.1` only, hard-coded.
@@ -49,12 +50,15 @@ There is no `--host` flag: the server binds `127.0.0.1` only, hard-coded.
   subcommand allowlist, `--no-optional-locks`, `GIT_NO_LAZY_FETCH=1`,
   `GIT_OPTIONAL_LOCKS=0`, `gc.auto=0`, timeouts and byte/concurrency caps.
 - No writes to repositories: no fetch/pull/push/checkout/commit/config edits.
-- Only `GET`/`HEAD` are served; bad `Host` headers get `421`, cross-site
-  `Sec-Fetch-Site` gets `403`.
+- Only `GET`/`HEAD` are served (except `POST /_/rescan`, which only
+  refreshes in-memory discovery state); bad `Host` headers get `421`,
+  cross-site `Sec-Fetch-Site` gets `403`.
 - Credentials in remote URLs and config are redacted everywhere.
-- `test/readonly.test.ts` snapshots every fixture file (path, mtime, size),
-  crawls every route type following links to depth 2, and fails if anything
-  on disk changed.
+- `test/routes.test.ts` snapshots every fixture file (path, mtime, size),
+  then crawls from seed URLs following same-host links to depth 2 (capped
+  at 400 fetches; non-200 responses are skipped, and the crawl asserts only
+  that more than 20 URLs were visited), and fails if anything on disk
+  changed.
 
 ## Keyboard shortcuts
 

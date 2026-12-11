@@ -4,6 +4,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import type { AppState, Repo, RepoKind } from '../context';
 import { matchesIgnore } from '../config';
 import { runGit } from './exec';
+import { pathExists } from './repo';
 
 interface Candidate {
   dir: string;
@@ -18,23 +19,19 @@ async function readTextSafe(p: string): Promise<string> {
   try { return await readFile(p, 'utf8'); } catch { return ''; }
 }
 
-async function exists(p: string): Promise<boolean> {
-  try { await stat(p); return true; } catch { return false; }
-}
-
-async function isDir(p: string): Promise<boolean> {
+async function isDirectoryPath(p: string): Promise<boolean> {
   try { return (await stat(p)).isDirectory(); } catch { return false; }
 }
 
 /** Looks bare by structure. */
 async function looksBare(dir: string): Promise<boolean> {
-  return (await exists(join(dir, 'HEAD'))) && (await isDir(join(dir, 'objects'))) && (await isDir(join(dir, 'refs')));
+  return (await pathExists(join(dir, 'HEAD'))) && (await isDirectoryPath(join(dir, 'objects'))) && (await isDirectoryPath(join(dir, 'refs')));
 }
 
 /** Resolves gitdir/commonDir via rev-parse (fallback: filesystem). */
 async function resolveDirs(dir: string, bare: boolean): Promise<{ gitDir: string; commonDir: string }> {
-  const target = bare ? { gitDir: dir, workTree: null } : { gitDir: join(dir, '.git'), workTree: dir };
-  // For .git file case, git-dir resolution needs --git-dir=<file>? Use rev-parse with gitDir as .git path; git handles file? Better run with cwd semantics via --git-dir pointing to worktree .git file is not valid. Use gitDir=dir/.git when directory, else parse file.
+  // A `.git` file (linked worktree/submodule) names its real gitdir; parse
+  // it first, then let rev-parse refine both dirs below.
   const dotGit = join(dir, '.git');
   let gitDir = dotGit;
   let commonDir = dotGit;
@@ -60,7 +57,6 @@ async function resolveDirs(dir: string, bare: boolean): Promise<{ gitDir: string
       const cd = lines[1].trim();
       commonDir = cd.startsWith('/') ? cd : resolve(bare ? gitDir : dir, cd);
     }
-    void target;
   }
   if (bare) { gitDir = dir; commonDir = dir; }
   return { gitDir, commonDir };
@@ -74,8 +70,38 @@ async function gitmodulesPaths(dir: string): Promise<Set<string>> {
   return out;
 }
 
-/** Discovers all repos under root. */
-export async function discover(state: AppState): Promise<void> {
+/** Classifies one directory as a repo candidate, or null when it is not one. */
+async function classifyChild(childReal: string): Promise<Candidate | null> {
+  const dotGit = join(childReal, '.git');
+  if (await pathExists(dotGit)) {
+    try {
+      const st = await stat(dotGit);
+      if (st.isDirectory()) {
+        const dirs = await resolveDirs(childReal, false);
+        return { dir: childReal, kind: 'normal', worktreePath: childReal, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: false };
+      }
+      if (st.isFile()) {
+        const content = await readTextSafe(dotGit);
+        const dirs = await resolveDirs(childReal, false);
+        let kind: RepoKind = 'worktree';
+        if (dirs.gitDir.includes(`${sep}.git${sep}modules${sep}`)) kind = 'submodule';
+        else if (content.includes('modules/')) kind = 'submodule';
+        return { dir: childReal, kind, worktreePath: childReal, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: false };
+      }
+    } catch { /* fall through to the bare check */ }
+  }
+  if (await looksBare(childReal)) {
+    const r = await runGit({ gitDir: childReal, workTree: null }, ['rev-parse', '--is-bare-repository']);
+    if (r.ok && r.text.trim() === 'true') {
+      const dirs = await resolveDirs(childReal, true);
+      return { dir: childReal, kind: 'bare', worktreePath: null, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: true };
+    }
+  }
+  return null;
+}
+
+/** BFS over root: classify each child dir, enqueue subdirs up to depthMax. */
+async function collectCandidates(state: AppState): Promise<Candidate[]> {
   const root = state.config.root;
   const depthMax = state.config.depth;
   const visited = new Set<string>();
@@ -85,14 +111,16 @@ export async function discover(state: AppState): Promise<void> {
   try { rootReal = await realpath(root); } catch { /* keep */ }
   visited.add(rootReal);
   while (queue.length > 0) {
-    const item = queue.shift() as { dir: string; depth: number };
+    const item = queue.shift();
+    if (!item) break;
     const { dir, depth } = item;
     let entries: Array<{ name: string; isDirectory: boolean; isSymbolicLink: boolean }> = [];
     try {
       const raw = await readdir(dir, { withFileTypes: true });
       entries = raw.map((e) => ({ name: e.name, isDirectory: e.isDirectory(), isSymbolicLink: e.isSymbolicLink() }));
     } catch { continue; }
-    // Classify current dir itself handled by parent enumeration; root may be a repo? handle: check dir for repos except root handled below by enqueue logic.
+    // The current dir itself is classified by its parent's enumeration;
+    // root itself is handled after the loop.
     for (const ent of entries) {
       if (ent.name === '.git') continue;
       const child = join(dir, ent.name);
@@ -109,55 +137,30 @@ export async function discover(state: AppState): Promise<void> {
         try { childReal = await realpath(child); } catch { /* keep */ }
       }
       if (!isDirEnt) continue;
-      // Repo classification at child.
-      const dotGit = join(childReal, '.git');
-      let classified = false;
-      if (await exists(dotGit)) {
-        try {
-          const st = await stat(dotGit);
-          if (st.isDirectory()) {
-            const dirs = await resolveDirs(childReal, false);
-            candidates.push({ dir: childReal, kind: 'normal', worktreePath: childReal, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: false });
-            classified = true;
-          } else if (st.isFile()) {
-            const content = await readTextSafe(dotGit);
-            const dirs = await resolveDirs(childReal, false);
-            let kind: RepoKind = 'worktree';
-            if (dirs.gitDir.includes(`${sep}.git${sep}modules${sep}`)) kind = 'submodule';
-            else if (content.includes('modules/')) kind = 'submodule';
-            candidates.push({ dir: childReal, kind, worktreePath: childReal, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: false });
-            classified = true;
-          }
-        } catch { /* ignore */ }
-      }
-      if (!classified && (await looksBare(childReal))) {
-        const r = await runGit({ gitDir: childReal, workTree: null }, ['rev-parse', '--is-bare-repository']);
-        if (r.ok && r.text.trim() === 'true') {
-          const dirs = await resolveDirs(childReal, true);
-          candidates.push({ dir: childReal, kind: 'bare', worktreePath: null, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: true });
-          classified = true;
-        }
-      }
-      void classified;
+      const candidate = await classifyChild(childReal);
+      if (candidate) candidates.push(candidate);
       if (depth + 1 >= depthMax) continue;
       if (visited.has(childReal)) continue;
       visited.add(childReal);
       queue.push({ dir: childReal, depth: depth + 1 });
     }
   }
-  // Also: root itself being a repo / bare root.
-  // (BFS above enumerates children; add root if it is a repo and not already found.)
+  // Root itself being a repo / bare root (not already found via children).
   const rootDot = join(rootReal, '.git');
   const foundRoot = candidates.some((c) => c.worktreePath === rootReal || c.gitDir === rootReal);
   if (!foundRoot) {
-    if (await exists(rootDot)) {
+    if (await pathExists(rootDot)) {
       const dirs = await resolveDirs(rootReal, false);
       candidates.push({ dir: rootReal, kind: 'normal', worktreePath: rootReal, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: false });
     } else if (await looksBare(rootReal)) {
       candidates.push({ dir: rootReal, kind: 'bare', worktreePath: null, gitDir: rootReal, commonDir: rootReal, isBare: true });
     }
   }
-  // Build Repo records.
+  return candidates;
+}
+
+/** Builds Repo records (ids/names) from candidates. */
+function candidatesToRepos(root: string, candidates: Candidate[]): { repos: Repo[]; byWorktree: Map<string, Repo> } {
   const repos: Repo[] = [];
   const byWorktree = new Map<string, Repo>();
   for (const c of candidates) {
@@ -174,19 +177,35 @@ export async function discover(state: AppState): Promise<void> {
     repos.push(repo);
     if (c.worktreePath) byWorktree.set(c.worktreePath, repo);
   }
-  // Submodule reclassification via parent .gitmodules.
+  return { repos, byWorktree };
+}
+
+/**
+ * Reclassifies submodules (via enclosing repos' .gitmodules, memoized per
+ * worktree) and linked worktrees (same commonDir as the main repo).
+ * Returns repos grouped by commonDir for the grouping pass.
+ */
+async function linkRepoRelations(repos: Repo[]): Promise<Map<string, Repo[]>> {
+  const gitmodulesCache = new Map<string, Promise<Set<string>>>();
+  const modsFor = (worktreePath: string): Promise<Set<string>> => {
+    let hit = gitmodulesCache.get(worktreePath);
+    if (!hit) {
+      hit = gitmodulesPaths(worktreePath);
+      gitmodulesCache.set(worktreePath, hit);
+    }
+    return hit;
+  };
   for (const repo of repos) {
     if (!repo.worktreePath || repo.kind === 'submodule') continue;
-    // find enclosing repo whose .gitmodules lists this relative path
+    // Find enclosing repo whose .gitmodules lists this relative path.
     for (const other of repos) {
       if (other === repo || !other.worktreePath) continue;
       if (!repo.worktreePath.startsWith(other.worktreePath + sep)) continue;
       const relToParent = relative(other.worktreePath, repo.worktreePath).split(sep).join('/');
-      const mods = await gitmodulesPaths(other.worktreePath);
+      const mods = await modsFor(other.worktreePath);
       if (mods.has(relToParent)) { repo.kind = 'submodule'; break; }
     }
   }
-  // Linked worktrees: same commonDir as main repo.
   const byCommon = new Map<string, Repo[]>();
   for (const r of repos) {
     const list = byCommon.get(r.commonDir) ?? [];
@@ -198,10 +217,14 @@ export async function discover(state: AppState): Promise<void> {
     if (!main) continue;
     for (const r of list) {
       if (r === main || r.kind === 'submodule') continue;
-      if (r.gitDir !== r.commonDir) { r.kind = 'worktree'; }
+      if (r.gitDir !== r.commonDir) r.kind = 'worktree';
     }
   }
-  // Grouping: parent = nearest enclosing repo, or submodule superproject, or worktree main.
+  return byCommon;
+}
+
+/** Grouping: parent = nearest enclosing repo, or submodule superproject, or worktree main. */
+function applyGrouping(repos: Repo[], byCommon: Map<string, Repo[]>): void {
   const mainByCommon = new Map<string, Repo>();
   for (const list of byCommon.values()) {
     const main = list.find((r) => r.gitDir === r.commonDir && !r.isBare);
@@ -230,6 +253,14 @@ export async function discover(state: AppState): Promise<void> {
       parent.children.push(repo.id);
     }
   }
+}
+
+/** Discovers all repos under root. */
+export async function discover(state: AppState): Promise<void> {
+  const candidates = await collectCandidates(state);
+  const { repos, byWorktree } = candidatesToRepos(state.config.root, candidates);
+  const byCommon = await linkRepoRelations(repos);
+  applyGrouping(repos, byCommon);
   repos.sort((a, b) => a.id.localeCompare(b.id));
   for (const r of repos) r.children.sort();
   state.repos = repos;

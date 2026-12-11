@@ -1,9 +1,8 @@
 /** Languages, contributors, activity, sparklines, code frequency. */
-import { join } from 'node:path';
 import type { Repo } from '../context';
-import { runGit } from './exec';
+import { assertSafeRev, runGit } from './exec';
 import { targetOf } from './repo';
-import { listAllFiles } from './tree';
+import { listAllFiles, type TreeEntry } from './tree';
 import { readBlobAt, decodeText } from './blob';
 import { revParseOid } from './catfile';
 import languagesData from '../render/languages.json';
@@ -189,28 +188,49 @@ export async function computeLanguages(repo: Repo, ref: string, opts: ComputeLan
   return pending;
 }
 
-/** Uncached language computation at a commit sha. */
-async function computeLanguagesUncached(repo: Repo, sha: string, countLines: boolean): Promise<LanguageResult> {
-  const files = await listAllFiles(repo, sha);
-  // check-attr batch for linguist overrides.
+/** Returns rev if safe, null otherwise (never throws to callers). */
+function safeRev(rev: string): string | null {
+  try {
+    return assertSafeRev(rev);
+  } catch {
+    return null;
+  }
+}
+
+/** Batch linguist-* attributes for candidate files via check-attr -z. */
+async function fetchLinguistAttrs(repo: Repo, sha: string, candidates: TreeEntry[]): Promise<Map<string, Record<string, string>>> {
   const attrMap = new Map<string, Record<string, string>>();
-  const candidates = files.filter((f) => (f.type === 'file' || f.type === 'exec') && f.size >= 0 && f.size < 2 * 1024 * 1024);
-  if (candidates.length > 0 && candidates.length <= 20000) {
-    const input = candidates.map((c) => c.path).join('\n') + '\n';
-    const r = await runGit(targetOf(repo), ['check-attr', `-z`, `--source=${sha}`, '--stdin', 'linguist-language', 'linguist-vendored', 'linguist-generated', 'linguist-documentation'], { input, maxBytes: 32 * 1024 * 1024 });
-    if (r.ok) {
-      const toks = r.text.split('\x00');
-      // Format: path NUL attr NUL info NUL repeating.
-      for (let i = 0; i + 2 < toks.length; i += 3) {
-        const p = toks[i]; const attr = toks[i + 1]; const info = toks[i + 2].replace(/^\n+/, '');
-        if (!p || !attr) continue;
-        const cur = attrMap.get(p) ?? {};
-        cur[attr] = info;
-        attrMap.set(p, cur);
-      }
+  if (candidates.length === 0 || candidates.length > 20000) return attrMap;
+  // With -z, --stdin paths are NUL-terminated: join with '\x00', not '\n',
+  // or the whole batch parses as one bogus path and no override matches
+  // (verified against a scratch repo, incl. a filename containing '\n').
+  const input = candidates.map((c) => c.path).join('\x00') + '\x00';
+  const r = await runGit(targetOf(repo), ['check-attr', '-z', `--source=${sha}`, '--stdin', 'linguist-language', 'linguist-vendored', 'linguist-generated', 'linguist-documentation'], { input, maxBytes: 32 * 1024 * 1024 });
+  if (r.ok) {
+    const toks = r.text.split('\x00');
+    // Format: path NUL attr NUL info NUL repeating.
+    for (let i = 0; i + 2 < toks.length; i += 3) {
+      const p = toks[i]; const attr = toks[i + 1]; const info = toks[i + 2].replace(/^\n+/, '');
+      if (!p || !attr) continue;
+      const cur = attrMap.get(p) ?? {};
+      cur[attr] = info;
+      attrMap.set(p, cur);
     }
   }
+  return attrMap;
+}
+
+/** Runs fn over items in concurrent chunks (results keep input order). */
+async function forEachChunked<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += chunkSize) {
+    await Promise.all(items.slice(i, i + chunkSize).map(fn));
+  }
+}
+
+/** Builds one record per counted file, resolving shebang-only files in parallel chunks. */
+async function buildLanguageRecords(repo: Repo, sha: string, files: TreeEntry[], attrMap: Map<string, Record<string, string>>): Promise<LanguageFileRecord[]> {
   const records: LanguageFileRecord[] = [];
+  const shebangJobs: Array<{ recordIndex: number; path: string }> = [];
   for (const f of files) {
     if ((f.type !== 'file' && f.type !== 'exec') || f.size < 0) continue;
     if (isVendoredPath(f.path)) continue;
@@ -226,19 +246,38 @@ async function computeLanguagesUncached(repo: Repo, sha: string, countLines: boo
     if (!lang) {
       const base = f.path.split('/').pop() ?? '';
       if (!base.includes('.') && f.size <= 1024 * 1024) {
-        const bytes = await readBlobAt(repo, sha, f.path);
-        if (bytes) lang = languageFromShebang(decodeText(bytes.slice(0, 512)).text);
+        shebangJobs.push({ recordIndex: records.length, path: f.path });
       }
     }
     if (!lang) lang = { name: 'Other', color: '#999999' };
     records.push({ path: f.path, size: f.size, name: lang.name, color: lang.color, isData: DATA_LANGS.has(lang.name) });
   }
-  // One grep pass counts lines per file (binary files are skipped by -I).
-  let lineCounts: Map<string, number> | null = null;
-  if (countLines && records.length > 0 && records.length <= MAX_LINE_COUNT_FILES) {
-    const r = await runGit(targetOf(repo), ['grep', '-c', '-z', '-I', '-e', '^', sha, '--'], { maxBytes: 64 * 1024 * 1024 });
-    if (r.ok) lineCounts = parseGrepLineCounts(r.text, sha);
-  }
+  // Extensionless files: resolve shebangs in parallel chunks instead of one-by-one.
+  await forEachChunked(shebangJobs, 16, async (job) => {
+    const bytes = await readBlobAt(repo, sha, job.path);
+    if (!bytes) return;
+    const lang = languageFromShebang(decodeText(bytes.slice(0, 512)).text);
+    if (!lang) return;
+    const rec = records[job.recordIndex];
+    if (rec) {
+      rec.name = lang.name;
+      rec.color = lang.color;
+      rec.isData = DATA_LANGS.has(lang.name);
+    }
+  });
+  return records;
+}
+
+/** Counts lines per file with one grep pass (null when skipped or failed). */
+async function fetchLineCounts(repo: Repo, sha: string, records: LanguageFileRecord[], countLines: boolean): Promise<Map<string, number> | null> {
+  if (!countLines || records.length === 0 || records.length > MAX_LINE_COUNT_FILES) return null;
+  const r = await runGit(targetOf(repo), ['grep', '-c', '-z', '-I', '-e', '^', '--end-of-options', sha, '--'], { maxBytes: 64 * 1024 * 1024 });
+  if (!r.ok) return null;
+  return parseGrepLineCounts(r.text, sha);
+}
+
+/** Aggregates records into bar/below shares. */
+function aggregateLanguages(records: LanguageFileRecord[], lineCounts: Map<string, number> | null): LanguageResult {
   const agg = new Map<string, LanguageAgg>();
   let barTotal = 0;
   let belowTotal = 0;
@@ -303,14 +342,32 @@ async function computeLanguagesUncached(repo: Repo, sha: string, countLines: boo
   return { bar, below, totalBytes: barTotal, belowBytes: belowTotal };
 }
 
-function colorForLanguageName(name: string): string {
+/** Uncached language computation at a commit sha. */
+async function computeLanguagesUncached(repo: Repo, sha: string, countLines: boolean): Promise<LanguageResult> {
+  const safeSha = safeRev(sha);
+  if (safeSha === null) return { bar: [], below: [], totalBytes: 0, belowBytes: 0 };
+  const files = await listAllFiles(repo, safeSha);
+  const candidates = files.filter((f) => (f.type === 'file' || f.type === 'exec') && f.size >= 0 && f.size < 2 * 1024 * 1024);
+  const attrMap = await fetchLinguistAttrs(repo, safeSha, candidates);
+  const records = await buildLanguageRecords(repo, safeSha, files, attrMap);
+  const lineCounts = await fetchLineCounts(repo, safeSha, records, countLines);
+  return aggregateLanguages(records, lineCounts);
+}
+
+/** Language-name -> color map, built once (first entry wins, as before). */
+const COLOR_BY_LANGUAGE_NAME: Map<string, string> = ((): Map<string, string> => {
+  const map = new Map<string, string>();
   if (LANG_RAW && typeof LANG_RAW === 'object') {
     for (const v of Object.values(LANG_RAW as Record<string, unknown>)) {
       const hit = langInfoFrom(v);
-      if (hit && hit.name === name) return hit.color;
+      if (hit && !map.has(hit.name)) map.set(hit.name, hit.color);
     }
   }
-  return '#999999';
+  return map;
+})();
+
+function colorForLanguageName(name: string): string {
+  return COLOR_BY_LANGUAGE_NAME.get(name) ?? '#999999';
 }
 
 /** Contributor row. */
@@ -318,12 +375,39 @@ export interface Contributor { name: string; email: string; commits: number; fir
 
 /** Contributors at ref (mailmap-aware via shortlog). */
 export async function contributors(repo: Repo, ref: string): Promise<Contributor[]> {
-  const r = await runGit(targetOf(repo), ['shortlog', '-sne', ref], { maxBytes: 8 * 1024 * 1024 });
+  const safeRef = safeRev(ref);
+  if (safeRef === null) return [];
+  const r = await runGit(targetOf(repo), ['shortlog', '-sne', '--end-of-options', safeRef], { maxBytes: 8 * 1024 * 1024 });
   if (!r.ok && !r.text) return [];
   const out: Contributor[] = [];
   for (const line of r.text.split('\n')) {
     const m = /^\s*(\d+)\s+(.+?)\s*<([^>]*)>/.exec(line);
     if (m) out.push({ name: m[2], email: m[3], commits: Number(m[1]), first: 0, last: 0, weeks: new Map() });
+  }
+  // Populate first/last/weeks from one author-date pass (mailmap-aware %aE).
+  const lr = await runGit(targetOf(repo), ['log', '--format=%aE%x1f%ct', '--end-of-options', safeRef], { maxBytes: 16 * 1024 * 1024 });
+  if (lr.ok) {
+    const byEmail = new Map<string, { first: number; last: number; weeks: Map<number, number> }>();
+    for (const line of lr.text.split('\n')) {
+      const i = line.indexOf('\x1f');
+      if (i < 0) continue;
+      const ct = Number(line.slice(i + 1).trim());
+      if (!Number.isFinite(ct) || ct <= 0) continue;
+      const key = line.slice(0, i).trim().toLowerCase();
+      const agg = byEmail.get(key) ?? { first: ct, last: ct, weeks: new Map<number, number>() };
+      agg.first = Math.min(agg.first, ct);
+      agg.last = Math.max(agg.last, ct);
+      const week = Math.floor(ct / (7 * 86400)) * 7 * 86400;
+      agg.weeks.set(week, (agg.weeks.get(week) ?? 0) + 1);
+      byEmail.set(key, agg);
+    }
+    for (const c of out) {
+      const agg = byEmail.get(c.email.toLowerCase());
+      if (!agg) continue;
+      c.first = agg.first;
+      c.last = agg.last;
+      c.weeks = agg.weeks;
+    }
   }
   out.sort((a, b) => b.commits - a.commits);
   return out;
@@ -351,7 +435,9 @@ export async function allCommitTimestamps(repo: Repo): Promise<number[]> {
 
 /** Code frequency weekly additions/deletions. */
 export async function codeFrequency(repo: Repo, ref: string): Promise<Array<{ week: number; added: number; deleted: number }>> {
-  const r = await runGit(targetOf(repo), ['log', '--numstat', '--format=%ct', '--no-renames', '--no-merges', ref], { timeoutMs: 60000, maxBytes: 64 * 1024 * 1024 });
+  const safeRef = safeRev(ref);
+  if (safeRef === null) return [];
+  const r = await runGit(targetOf(repo), ['log', '--numstat', '--format=%ct', '--no-renames', '--no-merges', '--end-of-options', safeRef], { timeoutMs: 60000, maxBytes: 64 * 1024 * 1024 });
   const byWeek = new Map<number, { added: number; deleted: number }>();
   if (!r.ok && !r.text) return [];
   let curWeek = -1;

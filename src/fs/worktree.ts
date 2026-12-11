@@ -1,5 +1,6 @@
 /** Safe on-disk reads for :worktree (containment checks). */
-import { lstat, readlink, realpath, readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, readlink, realpath } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import type { Repo } from '../context';
 
@@ -20,9 +21,23 @@ function rejectSegments(relPath: string): string | null {
   return null;
 }
 
+/** True if path equals base or lies under it (both already resolved/realpath'd). */
+function isAtOrInside(path: string, base: string): boolean {
+  return path === base || path.startsWith(base + sep);
+}
+
+/** realpath, falling back to the lexical resolved path when it does not exist. */
+async function realpathOrResolve(path: string): Promise<string> {
+  try { return await realpath(path); } catch { return resolve(path); }
+}
+
 /**
  * Validates a :worktree relative path.
  * lstats each segment; follows symlinks only if realpath stays inside worktree.
+ * A final-segment symlink is accepted (flagged via isSymlink) only when its
+ * resolved target also stays inside the worktree and outside the git dir;
+ * escaping targets are rejected. Validation is a point-in-time snapshot, so
+ * readers must still open with no-follow semantics (readWorktreeFile does).
  */
 export async function validateWorktreePath(repo: Repo, relPath: string): Promise<WorktreeCheck> {
   if (!repo.worktreePath) return { ok: false, status: 404, message: 'Bare repository has no working tree' };
@@ -31,6 +46,9 @@ export async function validateWorktreePath(repo: Repo, relPath: string): Promise
   const rootAbs = resolve(repo.worktreePath);
   let rootReal = rootAbs;
   try { rootReal = await realpath(rootAbs); } catch { /* keep */ }
+  const gitLexical = resolve(repo.gitDir);
+  const gitReal = await realpathOrResolve(gitLexical);
+  const insideGit = (p: string): boolean => isAtOrInside(p, gitLexical) || isAtOrInside(p, gitReal);
   if (!relPath) return { ok: true, absPath: rootAbs, isSymlink: false, linkTarget: null };
   const segs = relPath.split('/');
   let cur = rootAbs;
@@ -47,24 +65,27 @@ export async function validateWorktreePath(repo: Repo, relPath: string): Promise
       try { target = await readlink(cur); } catch { target = ''; }
       let targetReal = '';
       try { targetReal = await realpath(cur); } catch { targetReal = ''; }
-      const inside = targetReal === rootReal || targetReal.startsWith(rootReal + sep);
-      if (isFinal) {
-        return { ok: true, absPath: cur, isSymlink: true, linkTarget: targetReal && inside ? target : target };
-      }
+      const inside = targetReal !== '' && isAtOrInside(targetReal, rootReal);
       if (!inside) return { ok: false, status: 404, message: 'Symlink escapes the working tree' };
+      if (insideGit(targetReal)) return { ok: false, status: 400, message: 'Path is inside the git directory' };
+      if (isFinal) {
+        return { ok: true, absPath: cur, isSymlink: true, linkTarget: target };
+      }
       cur = targetReal;
     }
   }
   // Reject inside gitDir.
-  const gitReal = resolve(repo.gitDir);
-  if (resolve(cur) === gitReal || resolve(cur).startsWith(gitReal + sep)) {
+  if (insideGit(resolve(cur))) {
     return { ok: false, status: 400, message: 'Path is inside the git directory' };
   }
   // Final realpath containment (for non-symlink finals too).
   try {
     const finalReal = await realpath(cur);
-    if (!(finalReal === rootReal || finalReal.startsWith(rootReal + sep))) {
+    if (!isAtOrInside(finalReal, rootReal)) {
       return { ok: false, status: 404, message: 'Path escapes the working tree' };
+    }
+    if (insideGit(finalReal)) {
+      return { ok: false, status: 400, message: 'Path is inside the git directory' };
     }
   } catch {
     return { ok: false, status: 404, message: 'Path does not exist on disk' };
@@ -72,18 +93,38 @@ export async function validateWorktreePath(repo: Repo, relPath: string): Promise
   return { ok: true, absPath: cur, isSymlink: false, linkTarget: null };
 }
 
-/** Reads a regular file from disk, capped; returns null for non-regular. */
+/**
+ * Reads a regular file from disk, capped; returns null for non-regular.
+ * Opens with O_NOFOLLOW|O_NONBLOCK and fstats the handle, so a symlink
+ * swapped in after validation is rejected (ELOOP) instead of followed,
+ * and special files (fifos/devices) are never opened/read. At most
+ * maxBytes+1 bytes are read regardless of the on-disk size.
+ */
 export async function readWorktreeFile(absPath: string, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean; size: number } | null> {
-  const st = await lstat(absPath);
-  if (!st.isFile()) return null;
-  const size = st.size;
-  const buf = await readFile(absPath);
-  if (buf.length > maxBytes) return { bytes: buf.slice(0, maxBytes), truncated: true, size };
-  return { bytes: new Uint8Array(buf), truncated: false, size };
-}
-
-/** True if path exists on disk. */
-export async function worktreeExists(repo: Repo, relPath: string): Promise<boolean> {
-  if (!repo.worktreePath) return false;
-  try { await lstat(join(repo.worktreePath, relPath)); return true; } catch { return false; }
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) return null;
+  const limit = Math.floor(maxBytes);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let handle;
+  try {
+    handle = await open(absPath, flags);
+  } catch (err) {
+    if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ELOOP') return null;
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) return null;
+    const size = st.size;
+    const buf = Buffer.alloc(limit + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const truncated = offset > limit;
+    return { bytes: buf.subarray(0, truncated ? limit : offset), truncated, size };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }

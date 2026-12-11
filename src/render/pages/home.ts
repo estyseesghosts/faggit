@@ -1,20 +1,19 @@
 /** Home page: repo list, filters, heatmap, sparklines. */
 import type { AppState, Repo } from '../../context';
-import { html, raw, layout, icon } from '../html';
+import { html, raw, layout } from '../html';
 import { matchesIgnore } from '../../config';
 import { escapeRepoId, shortenHome } from '../../git/repo';
-import { getRemotes, configGet } from '../../git/remotes';
+import { getRemotes } from '../../git/remotes';
 import { listBranches, listTags, headInfo, aheadBehind } from '../../git/refs';
 import { repoDescription, repoTopicsLicense, repoFlags } from '../../git/meta';
 import { computeLanguages, allCommitTimestamps, bucketWeeks } from '../../git/stats';
 import { getStatus } from '../../git/status';
-import { remoteBadges, kindBadges, copyButton, sparkline, avatar } from '../components/common';
-import { relTime, fmtBytes } from '../time';
+import { remoteBadges, kindBadges, copyButton, sparkline } from '../components/common';
+import { relTime } from '../time';
 import { listCommits } from '../../git/log';
-import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fingerprint } from '../../git/repo';
-import { approxBytes } from '../../cache';
+import { approxBytes, isWarmSummaryValue } from '../../cache';
 
 /** Row summary data (cached by fingerprint). */
 export interface RepoSummary {
@@ -34,11 +33,19 @@ export interface RepoSummary {
   shallow: boolean;
 }
 
+/** Per-repo commit cap for the home heatmap scan. */
+const HEATMAP_COMMIT_LIMIT = 10000;
+
+/** Runtime guard for cached summaries (untrusted warm-cache values included). */
+function isRepoSummary(value: unknown): value is RepoSummary {
+  return isWarmSummaryValue(value);
+}
+
 /** Computes (and caches) a repo summary. */
 export async function repoSummary(state: AppState, repo: Repo): Promise<RepoSummary> {
   const fp = await fingerprint(state, repo);
   const key = `summary:${repo.id}:${fp}`;
-  const cached = state.cache.get(key) as RepoSummary | undefined;
+  const cached = state.cache.getValidated(key, isRepoSummary);
   if (cached) return cached;
   const head = await headInfo(repo);
   const ref = head.branch ?? head.sha;
@@ -60,8 +67,9 @@ export async function repoSummary(state: AppState, repo: Repo): Promise<RepoSumm
     const b = branches.find((x) => x.short === head.branch);
     if (b?.upstream) {
       const ab = await aheadBehind(repo, b.upstream, head.branch);
-      ahead = ab.behind; behind = ab.ahead;
-      // rev-list left-right: left=upstream...right=branch => ahead = right-only = behind param? aheadBehind returns {ahead:left-only, behind:right-only} naming swapped below fix:
+      // aheadBehind(left, right) names counts from the left side:
+      // {ahead: left-only, behind: right-only}. Here left=upstream and
+      // right=branch, so the branch is ahead by the right-only count.
       ahead = ab.behind; behind = ab.ahead;
     }
   }
@@ -72,8 +80,6 @@ export async function repoSummary(state: AppState, repo: Repo): Promise<RepoSumm
   const spark = bucketWeeks(ts);
   let sizeBytes = 0;
   try {
-    const st = await stat(repo.commonDir);
-    void st;
     const { countObjects } = await import('../../git/meta');
     const co = await countObjects(repo);
     const parseHuman = (s: string | undefined): number => {
@@ -130,15 +136,10 @@ function heatmapSvg(days: Map<string, number>): ReturnType<typeof html> {
 }
 
 /** Home filter predicate. */
-export function repoMatchesFilter(state: AppState, repo: Repo, summary: RepoSummary, filter: string, q: string, remotesCount: number): boolean {
-  if (q) {
-    const hay = `${repo.id} ${repo.name} ${summary.description} ${summary.topics.join(' ')}`.toLowerCase();
-    if (!hay.includes(q.toLowerCase())) {
-      // children match expands parent (checked by caller partially)
-    }
-  }
+export function repoMatchesFilter(state: AppState, repo: Repo, summary: RepoSummary, filter: string, remotesCount: number): boolean {
+  // Note: the 'mine' filter is not decided here (it needs an async author
+  // check); homePage handles it before delegating to this predicate.
   switch (filter) {
-    case 'mine': return state.meEmails.length > 0; // refined below with author check in caller async
     case 'remote': return remotesCount > 0;
     case 'local': return remotesCount === 0;
     case 'dirty': return summary.dirty > 0;
@@ -153,39 +154,87 @@ export function repoMatchesFilter(state: AppState, repo: Repo, summary: RepoSumm
   }
 }
 
-/** Renders home. */
-export async function homePage(state: AppState, params: URLSearchParams): Promise<string> {
-  const q = params.get('q') ?? '';
-  const filter = params.get('filter') ?? 'all';
-  const sort = params.get('sort') ?? 'updated';
-  const view = params.get('view') ?? 'list';
-  const emails = state.meEmails;
-  // Summaries (progressive in spirit; computed now, cached).
-  const rows: Array<{ repo: Repo; summary: RepoSummary; remotes: number; remotesList: Awaited<ReturnType<typeof getRemotes>> }> = await Promise.all(
+/** Row for the home repo list: repo plus its summary and remotes. */
+interface HomeRow {
+  repo: Repo;
+  summary: RepoSummary;
+  remotes: number;
+  remotesList: Awaited<ReturnType<typeof getRemotes>>;
+}
+
+/** Inputs for renderHomeFilters. */
+interface HomeFiltersInput {
+  state: AppState;
+  rows: HomeRow[];
+  filter: string;
+  q: string;
+  sort: string;
+  view: string;
+  mineRepoIds: Set<string>;
+}
+
+/** Inputs for renderHomeToolbar. */
+interface HomeToolbarInput {
+  filter: string;
+  q: string;
+  sort: string;
+  view: string;
+}
+
+/** Inputs for renderRepoList. */
+interface RepoListInput {
+  state: AppState;
+  filtered: HomeRow[];
+  view: string;
+  sortFn: (a: HomeRow, b: HomeRow) => number;
+}
+
+/** Loads each repo's summary and remotes (progressive in spirit; computed now, cached). */
+async function loadHomeRows(state: AppState): Promise<HomeRow[]> {
+  return Promise.all(
     state.repos.map(async (repo) => {
       const summary = await repoSummary(state, repo);
       const remotesList = await getRemotes(repo, state.config.hostMap);
       return { repo, summary, remotes: remotesList.length, remotesList };
     }),
   );
-  const isArchived = (repo: Repo): boolean => state.config.archived.some((g) => matchesIgnore(repo.name, repo.id, [g]));
-  const mineSet = new Set(emails.map((e) => e.toLowerCase()));
-  const filterRow = async (r: (typeof rows)[number]): Promise<boolean> => {
-    if (filter === 'mine') {
-      if (mineSet.size === 0) return false;
-      const rowsC = await listCommits(r.repo, { ref: 'HEAD', limit: 1 }).catch(() => []);
-      void rowsC;
-      // Cheap check: any recent commit by me across all refs.
-      const mine = await listCommits(r.repo, { ref: '--all', limit: 50, allRefs: true, author: [...mineSet][0] });
-      return mine.length > 0;
+}
+
+/**
+ * Cheap mine-check, computed once per repo and reused by the filter and
+ * the sidebar count: any commit by (the first of) my emails across all refs.
+ */
+async function computeMineRepoIds(rows: HomeRow[], mineSet: Set<string>): Promise<Set<string>> {
+  const mineRepoIds = new Set<string>();
+  if (mineSet.size > 0) {
+    let firstEmail = '';
+    for (const email of mineSet) { firstEmail = email; break; }
+    for (const r of rows) {
+      const mine = await listCommits(r.repo, { ref: '--all', limit: 50, allRefs: true, author: firstEmail }).catch(() => []);
+      if (mine.length > 0) mineRepoIds.add(r.repo.id);
     }
-    if (filter === 'archived') return isArchived(r.repo);
-    return repoMatchesFilter(state, r.repo, r.summary, filter, '', r.remotes);
+  }
+  return mineRepoIds;
+}
+
+/** Whether a repo matches any configured archived pattern. */
+function isArchivedRepo(state: AppState, repo: Repo): boolean {
+  return state.config.archived.some((g) => matchesIgnore(repo.name, repo.id, [g]));
+}
+
+/** Applies the active filter and search query, expanding to parents of matches. */
+function filterHomeRows(
+  state: AppState, rows: HomeRow[], filter: string, q: string, mineRepoIds: Set<string>,
+): HomeRow[] {
+  const filterRow = (r: HomeRow): boolean => {
+    if (filter === 'mine') return mineRepoIds.has(r.repo.id);
+    if (filter === 'archived') return isArchivedRepo(state, r.repo);
+    return repoMatchesFilter(state, r.repo, r.summary, filter, r.remotes);
   };
   let filtered = rows;
   if (filter !== 'all') {
     const keep = new Set<string>();
-    for (const r of rows) if (await filterRow(r)) keep.add(r.repo.id);
+    for (const r of rows) if (filterRow(r)) keep.add(r.repo.id);
     // expand parents of matching children
     for (const r of rows) {
       let p = r.repo.parentId;
@@ -206,41 +255,54 @@ export async function homePage(state: AppState, params: URLSearchParams): Promis
     }
     filtered = filtered.filter((r) => keep.has(r.repo.id));
   }
-  const sortFn = (a: (typeof rows)[number], b: (typeof rows)[number]): number => {
+  return filtered;
+}
+
+/** Comparator for the selected home sort order. */
+function homeRowComparator(sort: string): (a: HomeRow, b: HomeRow) => number {
+  return (a, b) => {
     switch (sort) {
       case 'name': return a.repo.id.localeCompare(b.repo.id);
-      case 'commits': return b.summary.branchCount - a.summary.branchCount;
       case 'size': return b.summary.sizeBytes - a.summary.sizeBytes;
-      case 'fetched': return 0;
+      case 'fetched': {
+        const fetchedAt = (r: HomeRow): number =>
+          Math.max(0, ...r.remotesList.map((x) => x.lastFetch ?? 0));
+        return fetchedAt(b) - fetchedAt(a);
+      }
       default: return b.summary.updated - a.summary.updated;
     }
   };
-  filtered.sort(sortFn);
-  // Heatmap: commits by me across all repos last year.
+}
+
+/** Heatmap data: my commits by me across all repos last year, bucketed by day. */
+async function loadHeatDays(state: AppState, mineSet: Set<string>): Promise<Map<string, number>> {
   const heatDays = new Map<string, number>();
   if (mineSet.size > 0) {
-    const perRepo = await Promise.all(state.repos.flatMap((repo) => [...mineSet].map(async (email) => {
-      const commits = await listCommits(repo, { ref: '--all', limit: 10000, allRefs: true, author: email, since: '1.year.ago' });
-      return commits.map((c) => new Date(c.committerDate * 1000).toISOString().slice(0, 10));
-    })));
+    const perRepo = await Promise.all(state.repos.map(async (repo) => {
+      const commits = await listCommits(repo, { ref: '--all', limit: HEATMAP_COMMIT_LIMIT, allRefs: true, since: '1.year.ago' }).catch(() => []);
+      return commits
+        .filter((c) => mineSet.has(c.authorEmail.toLowerCase()))
+        .map((c) => new Date(c.committerDate * 1000).toISOString().slice(0, 10));
+    }));
     for (const days of perRepo) for (const key of days) heatDays.set(key, (heatDays.get(key) ?? 0) + 1);
   }
-  const heat = heatDays.size > 0 ? html`<section class="heatmapwrap"><h2>Contributions in the last year</h2><div class="heat-scroll">${heatmapSvg(heatDays)}</div><p class="muted small">Days are links to the global activity feed for that date.</p></section>` : '';
-  // Filter counts for the source-list sidebar (mine uses the same cheap author check as filterRow).
-  let mineCount = 0;
-  if (mineSet.size > 0) {
-    for (const r of rows) {
-      const mine = await listCommits(r.repo, { ref: '--all', limit: 50, allRefs: true, author: [...mineSet][0] }).catch(() => []);
-      if (mine.length > 0) mineCount++;
-    }
-  }
+  return heatDays;
+}
+
+/** Heatmap section, or empty when there is no activity to show. */
+function heatmapSection(heatDays: Map<string, number>): ReturnType<typeof html> | string {
+  return heatDays.size > 0 ? html`<section class="heatmapwrap"><h2>Contributions in the last year</h2><div class="heat-scroll">${heatmapSvg(heatDays)}</div><p class="muted small">Days are links to the global activity feed for that date.</p></section>` : '';
+}
+
+/** Sidebar filter nav with per-filter counts (mine reuses mineRepoIds). */
+function renderHomeFilters({ state, rows, filter, q, sort, view, mineRepoIds }: HomeFiltersInput): ReturnType<typeof html> {
   const countFor = (f: string): number =>
     f === 'all' ? rows.length
-      : f === 'mine' ? mineCount
-      : rows.filter((r) => repoMatchesFilter(state, r.repo, r.summary, f, '', r.remotes)).length;
+      : f === 'mine' ? mineRepoIds.size
+      : rows.filter((r) => repoMatchesFilter(state, r.repo, r.summary, f, r.remotes)).length;
   const filterLink = (f: string, label: string): ReturnType<typeof html> =>
     html`<a class="filterlink ${filter === f ? 'active' : ''}" href="/?filter=${f}${q ? `&q=${encodeURIComponent(q)}` : ''}${sort ? `&sort=${sort}` : ''}${view ? `&view=${view}` : ''}"><span>${label}</span><span class="filtercount">${countFor(f)}</span></a>`;
-  const filters = html`<nav class="sidefilters" aria-label="Repository filters">
+  return html`<nav class="sidefilters" aria-label="Repository filters">
 <h3>Scope</h3>
 ${filterLink('all', 'All')}
 ${filterLink('mine', 'Mine')}
@@ -257,13 +319,16 @@ ${filterLink('nested', 'Has nested')}
 ${filterLink('submodules', 'Has submodules')}
 ${filterLink('worktrees', 'Has worktrees')}
 </nav>`;
-  const toolbar = html`<form class="toolbar" method="get" action="/">
+}
+
+/** Search / sort / view toolbar above the repo list. */
+function renderHomeToolbar({ filter, q, sort, view }: HomeToolbarInput): ReturnType<typeof html> {
+  return html`<form class="toolbar" method="get" action="/">
 <input type="hidden" name="filter" value="${filter}">
 <label class="field grow"><span>Search:</span><input name="q" type="search" value="${q}" placeholder="Name, description, topics, remotes…" aria-label="Search repositories"></label>
 <label class="field"><span>Sort:</span><select name="sort" aria-label="Sort">
 <option value="updated" ${sort === 'updated' ? 'selected' : ''}>Last committed</option>
 <option value="name" ${sort === 'name' ? 'selected' : ''}>Name</option>
-<option value="commits" ${sort === 'commits' ? 'selected' : ''}>Commit count</option>
 <option value="size" ${sort === 'size' ? 'selected' : ''}>Disk size</option>
 <option value="fetched" ${sort === 'fetched' ? 'selected' : ''}>Recently fetched</option>
 </select></label>
@@ -276,17 +341,20 @@ ${filterLink('worktrees', 'Has worktrees')}
 <button type="button" data-pane-toggle="home-layout:no-source" aria-expanded="true">Filters</button>
 <span class="spanauto"><button type="submit">Apply</button></span>
 </form>`;
-  const rowHtml = (r: (typeof rows)[number], indent = 0): ReturnType<typeof html> => {
-    const { repo, summary } = r;
-    const href = repo.hasDashSegment ? `/_/repo?path=${encodeURIComponent(repo.worktreePath ?? repo.gitDir)}` : `/${escapeRepoId(repo.id)}`;
-    const pathDisplay = shortenHome(repo.worktreePath ?? repo.gitDir);
-    const children = repo.children;
-    const childCount = children.length;
-    const disclosure = childCount > 0 ? html`<details class="groupdisclosure"><summary>${childCount} related (${children.map((c) => state.byId.get(c)?.relation ?? 'nested').filter((v, i, a) => a.indexOf(v) === i).join(', ')})</summary></details>` : '';
-    if (view === 'compact') {
-      return html`<tr class="reporow compact-row"><td>${kindBadges(repo)} <a href="${href}"><strong>${escapeRepoId(repo.id)}</strong></a></td><td>${summary.language ?? '—'}</td><td>${summary.updated ? `<time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : '—'}</td><td><code>${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td></tr>`;
-    }
-    return html`<tr class="reporow" data-repo-row="${escapeRepoId(repo.id)}">
+}
+
+/** One repo table row (compact or full layout). */
+function renderRepoRow(state: AppState, r: HomeRow, view: string, indent = 0): ReturnType<typeof html> {
+  const { repo, summary } = r;
+  const href = repo.hasDashSegment ? `/_/repo?path=${encodeURIComponent(repo.worktreePath ?? repo.gitDir)}` : `/${escapeRepoId(repo.id)}`;
+  const pathDisplay = shortenHome(repo.worktreePath ?? repo.gitDir);
+  const children = repo.children;
+  const childCount = children.length;
+  const disclosure = childCount > 0 ? html`<details class="groupdisclosure"><summary>${childCount} related (${children.map((c) => state.byId.get(c)?.relation ?? 'nested').filter((v, i, a) => a.indexOf(v) === i).join(', ')})</summary></details>` : '';
+  if (view === 'compact') {
+    return html`<tr class="reporow compact-row"><td>${kindBadges(repo)} <a href="${href}"><strong>${escapeRepoId(repo.id)}</strong></a></td><td>${summary.language ?? '—'}</td><td>${summary.updated ? `<time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : '—'}</td><td><code>${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td></tr>`;
+  }
+  return html`<tr class="reporow" data-repo-row="${escapeRepoId(repo.id)}">
 <td class="reponame ${indent ? 'indent' : ''}">
 ${childCount > 0 ? html`<details class="grouptoggle"><summary title="Toggle related repositories">▸ ${childCount} related</summary></details>` : ''}
 <a href="${href}"><strong>${repo.name}</strong></a> <span class="muted">/ ${repo.id}</span> ${kindBadges(repo)}
@@ -306,25 +374,28 @@ ${summary.updated ? html`<br>Updated <time datetime="${new Date(summary.updated 
 <td class="small"><code title="${repo.worktreePath ?? repo.gitDir}">${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td>
 <td class="sparkcell">${sparkline(summary.spark, repo.id)}</td>
 </tr>`;
-  };
+}
+
+/** Repo table/list body: grouped by folder, or parents before their children. */
+function renderRepoList({ state, filtered, view, sortFn }: RepoListInput): ReturnType<typeof html> {
   const listHead = view === 'compact'
     ? html`<thead><tr><th>Repository</th><th>Language</th><th>Updated</th><th>Path</th></tr></thead>`
     : html`<thead><tr><th>Repository</th><th>Details</th><th>Path</th><th>Activity, 52 weeks</th></tr></thead>`;
   let listBody: ReturnType<typeof html>;
   if (view === 'grouped') {
-    const byFolder = new Map<string, typeof rows>();
+    const byFolder = new Map<string, HomeRow[]>();
     for (const r of filtered) {
       const folder = r.repo.id.includes('/') ? r.repo.id.split('/').slice(0, -1).join('/') : '(root)';
       const list = byFolder.get(folder) ?? []; list.push(r); byFolder.set(folder, list);
     }
     const sections = [...byFolder.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([folder, list]) =>
-      html`<details open class="foldergroup"><summary><strong>${folder}</strong> <span class="muted">(${list.length})</span></summary><table class="repotable">${listHead}<tbody>${list.map((r) => rowHtml(r))}</tbody></table></details>`);
+      html`<details open class="foldergroup"><summary><strong>${folder}</strong> <span class="muted">(${list.length})</span></summary><table class="repotable">${listHead}<tbody>${list.map((r) => renderRepoRow(state, r, view))}</tbody></table></details>`);
     listBody = html`<div>${sections}</div>`;
   } else {
     const roots = filtered.filter((r) => !r.repo.parentId || !filtered.some((x) => x.repo.id === r.repo.parentId));
-    const ordered: Array<(typeof rows)[number]> = [];
+    const ordered: HomeRow[] = [];
     const visited = new Set<string>();
-    const walk = (r: (typeof rows)[number]): void => {
+    const walk = (r: HomeRow): void => {
       if (visited.has(r.repo.id)) return;
       visited.add(r.repo.id); ordered.push(r);
       const kids = filtered.filter((x) => x.repo.parentId === r.repo.id).sort(sortFn);
@@ -332,20 +403,47 @@ ${summary.updated ? html`<br>Updated <time datetime="${new Date(summary.updated 
     };
     for (const r of roots.sort(sortFn)) walk(r);
     for (const r of filtered) if (!visited.has(r.repo.id)) ordered.push(r);
-    const tableRows = ordered.map((r, i) => {
+    const tableRows = ordered.map((r) => {
       const depth = r.repo.parentId && ordered.some((x) => x.repo.id === r.repo.parentId) ? 1 : 0;
-      void i;
-      return rowHtml(r, depth);
+      return renderRepoRow(state, r, view, depth);
     });
     listBody = html`<table class="repotable">${listHead}<tbody>${tableRows}</tbody></table>`;
     if (filtered.length === 0) listBody = html`<div class="box muted">No repositories match.</div>${listBody}`;
   }
-  const body = html`
-<div class="homehead">
+  return listBody;
+}
+
+/** Page head: repo count, scan root, and rescan form. */
+function renderHomeHeader(state: AppState): ReturnType<typeof html> {
+  return html`<div class="homehead">
 <h1>${state.repos.length} repositories</h1>
 <div class="muted">in <code title="${state.config.root}">${shortenHome(state.config.root)}</code> ${copyButton(state.config.root)} · Last scan <time datetime="${state.lastScan.toISOString()}">${relTime(Math.floor(state.lastScan.getTime() / 1000))}</time></div>
-<a class="btn" href="/_/rescan">Rescan</a>
-</div>
+<form method="post" action="/_/rescan?back=/" class="rescanform"><button type="submit" class="btn">Rescan</button></form>
+</div>`;
+}
+
+/** Renders home. */
+export async function homePage(state: AppState, params: URLSearchParams): Promise<string> {
+  const q = params.get('q') ?? '';
+  const filter = params.get('filter') ?? 'all';
+  const sort = params.get('sort') ?? 'updated';
+  const view = params.get('view') ?? 'list';
+  const emails = state.meEmails;
+  // Summaries (progressive in spirit; computed now, cached).
+  const rows = await loadHomeRows(state);
+  const mineSet = new Set(emails.map((e) => e.toLowerCase()));
+  const mineRepoIds = await computeMineRepoIds(rows, mineSet);
+  const filtered = filterHomeRows(state, rows, filter, q, mineRepoIds);
+  const sortFn = homeRowComparator(sort);
+  filtered.sort(sortFn);
+  // Heatmap: commits by me across all repos last year.
+  const heatDays = await loadHeatDays(state, mineSet);
+  const heat = heatmapSection(heatDays);
+  const filters = renderHomeFilters({ state, rows, filter, q, sort, view, mineRepoIds });
+  const toolbar = renderHomeToolbar({ filter, q, sort, view });
+  const listBody = renderRepoList({ state, filtered, view, sortFn });
+  const body = html`
+${renderHomeHeader(state)}
 ${heat}
 <div class="homelayout" id="home-layout" data-panes>
 <aside class="homeside"><h2>Filters</h2>${filters}</aside>

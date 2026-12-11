@@ -9,7 +9,8 @@
     "start": "bun run src/main.ts",
     "dev": "bun run --watch src/main.ts",
     "test": "bun test",
-    "fixtures": "bash test/fixtures/build.sh"
+    "fixtures": "bash test/fixtures/build.sh",
+    "manual": "bun run test/manual/browser-check.mjs"
   },
   "dependencies": {
     "marked": "^12.0.0",

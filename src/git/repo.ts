@@ -39,7 +39,9 @@ export async function fingerprint(state: AppState, repo: Repo): Promise<string> 
   let head = '';
   try { head = await Bun.file(`${repo.gitDir}/HEAD`).text(); } catch { head = ''; }
   const refs = await runGit(targetOf(repo), ['for-each-ref', '--format=%(objectname)%(refname)']);
-  const idxM = await mtimeOf(`${repo.commonDir}/index`);
+  // Linked worktrees keep their index in gitDir/index (per-worktree), not
+  // commonDir/index (the main worktree's), so staging there must bust it.
+  const idxM = await mtimeOf(`${repo.gitDir}/index`);
   const fetchM = await mtimeOf(`${repo.gitDir}/FETCH_HEAD`);
   const value = fnv(`${head}\n${refs.text}\n${idxM}\n${fetchM}`);
   state.fingerprintMemo.set(repo.id, { at: now, value });

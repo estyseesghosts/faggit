@@ -1,7 +1,7 @@
 /** Ref listing, resolution, default branch, ahead/behind. */
 import { join } from 'node:path';
 import type { Repo } from '../context';
-import { runGit } from './exec';
+import { assertSafeRev, runGit } from './exec';
 import { targetOf, pathExists } from './repo';
 
 /** A single ref row. */
@@ -23,6 +23,12 @@ export interface RefInfo {
 
 const FMT = '%(refname)%00%(objectname)%00%(*objectname)%00%(objecttype)%00%(creatordate:unix)%00%(committerdate:unix)%00%(authorname)%00%(authoremail)%00%(subject)%00%(symref)%00%(upstream)%00%(ahead-behind:HEAD)%00';
 
+/** Parses a unix timestamp field, defaulting non-finite values to 0. */
+function unixTime(value: string | undefined): number {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
+
 /** Parses for-each-ref -z output lines. */
 export function parseForEachRef(text: string): RefInfo[] {
   const out: RefInfo[] = [];
@@ -37,7 +43,7 @@ export function parseForEachRef(text: string): RefInfo[] {
     }
     out.push({
       fullRef: full, short, objectname: p[1] ?? '', peeled: p[2] ?? '', type: p[3] ?? '',
-      creatordate: Number(p[4] ?? 0), committerdate: Number(p[5] ?? 0),
+      creatordate: unixTime(p[4]), committerdate: unixTime(p[5]),
       authorName: p[6] ?? '', authorEmail: p[7] ?? '', subject: p[8] ?? '',
       symref: p[9] ?? '', upstream: p[10] ?? '', aheadBehind: p[11] ?? '',
     });
@@ -48,7 +54,13 @@ export function parseForEachRef(text: string): RefInfo[] {
 /** Lists refs matching a pattern (default all under refs/). */
 export async function listRefs(repo: Repo, pattern?: string): Promise<RefInfo[]> {
   const args = ['for-each-ref', `--format=${FMT}`];
-  if (pattern) args.push(pattern);
+  if (pattern) {
+    try {
+      args.push(assertSafeRev(pattern));
+    } catch {
+      return [];
+    }
+  }
   const r = await runGit(targetOf(repo), args);
   if (!r.ok) return [];
   return parseForEachRef(r.text);
@@ -67,18 +79,26 @@ export async function listRemotesRefs(repo: Repo): Promise<RefInfo[]> {
   return listRefs(repo, 'refs/remotes');
 }
 
+/** Shared rev-parse --verify helper behind verifyCommit/verifyObject. */
+async function verifyAs(repo: Repo, rev: string, kind: 'commit' | 'object'): Promise<string | null> {
+  let safeRev: string;
+  try {
+    safeRev = assertSafeRev(rev);
+  } catch {
+    return null;
+  }
+  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${safeRev}^{${kind}}`]);
+  return r.ok ? r.text.trim() : null;
+}
+
 /** Verifies a rev resolves to a commit; returns sha or null. */
 export async function verifyCommit(repo: Repo, rev: string): Promise<string | null> {
-  if (!rev || rev.includes('\n') || rev.includes('\0')) return null;
-  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`]);
-  return r.ok ? r.text.trim() : null;
+  return verifyAs(repo, rev, 'commit');
 }
 
 /** Verifies a rev resolves to any object; returns sha or null. */
 export async function verifyObject(repo: Repo, rev: string): Promise<string | null> {
-  if (!rev || rev.includes('\n') || rev.includes('\0')) return null;
-  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${rev}^{object}`]);
-  return r.ok ? r.text.trim() : null;
+  return verifyAs(repo, rev, 'object');
 }
 
 /** HEAD state: branch name or detached sha, unborn flag. */
@@ -120,10 +140,18 @@ export async function defaultBranch(repo: Repo): Promise<string | null> {
 
 /** Ahead/behind counts between two revs via rev-list --left-right --count. */
 export async function aheadBehind(repo: Repo, left: string, right: string): Promise<{ ahead: number; behind: number }> {
-  const r = await runGit(targetOf(repo), ['rev-list', '--left-right', '--count', `${left}...${right}`]);
+  let range: string;
+  try {
+    range = `${assertSafeRev(left)}...${assertSafeRev(right)}`;
+  } catch {
+    return { ahead: 0, behind: 0 };
+  }
+  const r = await runGit(targetOf(repo), ['rev-list', '--left-right', '--count', '--end-of-options', range]);
   if (!r.ok) return { ahead: 0, behind: 0 };
   const parts = r.text.trim().split(/\s+/);
-  return { ahead: Number(parts[0] ?? 0) || 0, behind: Number(parts[1] ?? 0) || 0 };
+  const ahead = Number(parts[0] ?? 0);
+  const behind = Number(parts[1] ?? 0);
+  return { ahead: Number.isFinite(ahead) ? ahead : 0, behind: Number.isFinite(behind) ? behind : 0 };
 }
 
 /** Refs whose storage path is shown in UI. */
@@ -135,9 +163,15 @@ export async function refStoragePath(repo: Repo, fullRef: string): Promise<strin
 
 /** Branches/tags containing a sha (capped). */
 export async function containingRefs(repo: Repo, sha: string, cap = 50): Promise<string[]> {
+  let safeSha: string;
+  try {
+    safeSha = assertSafeRev(sha);
+  } catch {
+    return [];
+  }
   const out: string[] = [];
   for (const pat of ['refs/heads', 'refs/tags']) {
-    const r = await runGit(targetOf(repo), ['for-each-ref', '--contains', sha, `--format=%(refname)`, pat]);
+    const r = await runGit(targetOf(repo), ['for-each-ref', '--contains', safeSha, `--format=%(refname)`, pat]);
     if (r.ok) {
       for (const line of r.text.split('\n')) {
         const t = line.trim();
@@ -150,7 +184,15 @@ export async function containingRefs(repo: Repo, sha: string, cap = 50): Promise
 
 /** True if sha is contained in any ref under pattern. */
 export async function isContained(repo: Repo, sha: string, pattern: string): Promise<boolean> {
-  const r = await runGit(targetOf(repo), ['for-each-ref', '--contains', sha, '--format=%(refname)', pattern]);
+  let safeSha: string;
+  let safePattern: string;
+  try {
+    safeSha = assertSafeRev(sha);
+    safePattern = assertSafeRev(pattern);
+  } catch {
+    return false;
+  }
+  const r = await runGit(targetOf(repo), ['for-each-ref', '--contains', safeSha, '--format=%(refname)', safePattern]);
   return r.ok && r.text.trim().length > 0;
 }
 

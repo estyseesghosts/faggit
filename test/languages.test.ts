@@ -3,7 +3,8 @@ import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { computeLanguages } from '../src/git/stats';
+import { computeLanguages, languageForPath } from '../src/git/stats';
+import { makeTempRepo } from './repo-fixture';
 import type { Repo } from '../src/context';
 
 let dir = '';
@@ -103,5 +104,77 @@ describe('computeLanguages', () => {
     const r = await computeLanguages(repo, 'HEAD', { countLines: false });
     expect(r.bar[0]?.lines).toBeNull();
     expect(r.bar[0]?.pct).toBe(69);
+  });
+});
+
+describe('languageForPath registry coverage', () => {
+  // Spot-checks a broad slice of the 162-entry registry (extensions).
+  const byExtension: Array<[string, string]> = [
+    ['ts', 'TypeScript'], ['mts', 'TypeScript'], ['tsx', 'TypeScript'],
+    ['js', 'JavaScript'], ['jsx', 'JavaScript'],
+    ['py', 'Python'], ['pyw', 'Python'], ['rb', 'Ruby'], ['rs', 'Rust'],
+    ['go', 'Go'], ['php', 'PHP'], ['lua', 'Lua'], ['zig', 'Zig'], ['nim', 'Nim'],
+    ['lisp', 'Common Lisp'], ['md', 'Markdown'], ['json', 'JSON'],
+    ['sh', 'Shell'], ['c', 'C'], ['cpp', 'C++'], ['java', 'Java'],
+    ['html', 'HTML'], ['css', 'CSS'], ['jl', 'Julia'], ['kt', 'Kotlin'],
+    ['swift', 'Swift'], ['pl', 'Perl'], ['r', 'R'], ['hs', 'Haskell'],
+    ['ex', 'Elixir'], ['erl', 'Erlang'], ['clj', 'Clojure'], ['scala', 'Scala'],
+    ['sql', 'SQL'], ['dart', 'Dart'], ['yaml', 'YAML'], ['toml', 'TOML'],
+    ['csv', 'CSV'], ['xml', 'XML'], ['vue', 'Vue'],
+  ];
+  for (const [ext, name] of byExtension) {
+    test(`.${ext} is ${name}`, () => {
+      expect(languageForPath(`src/file.${ext}`)?.name).toBe(name);
+    });
+  }
+  const byFilename: Array<[string, string]> = [
+    ['Makefile', 'Makefile'], ['Dockerfile', 'Dockerfile'],
+    ['CMakeLists.txt', 'CMake'], ['Gemfile', 'Ruby'],
+    ['.gitignore', 'Ignore List'], ['.gitattributes', 'Git Attributes'],
+    ['.bashrc', 'Shell'], ['LICENSE', 'Text'], ['README', 'Markdown'],
+    ['go.mod', 'Go Module'],
+  ];
+  for (const [file, name] of byFilename) {
+    test(`${file} is ${name}`, () => {
+      expect(languageForPath(file)?.name).toBe(name);
+      expect(languageForPath(`sub/dir/${file}`)?.name).toBe(name);
+    });
+  }
+  test('uppercase extension still resolves', () => {
+    expect(languageForPath('SRC/MAIN.TS')?.name).toBe('TypeScript');
+  });
+  test('unknown extension and extensionless names return null', () => {
+    expect(languageForPath('file.unknownext123')).toBeNull();
+    expect(languageForPath('noextfile')).toBeNull();
+  });
+});
+
+describe('linguist attribute overrides', () => {
+  test('linguist-language wins, generated/documentation files excluded', async () => {
+    const tmp = await makeTempRepo('gitshelf-linguist-');
+    try {
+      await tmp.write('.gitattributes',
+        'src/*.dat linguist-language=Python\n' +
+        '*.gen linguist-generated=true\n' +
+        '*.md linguist-documentation=true\n');
+      await tmp.write('src/a.dat', 'print(1)\n'.repeat(10));
+      await tmp.write('normal.py', 'x=1\n'.repeat(5));
+      await tmp.write('generated.gen', 'noise\n'.repeat(100));
+      await tmp.write('notes.md', 'docs\n'.repeat(100));
+      tmp.commitAll('linguist fixtures');
+      const r = await computeLanguages(tmp.repo, 'HEAD');
+      const byName = new Map([...r.bar, ...r.below].map((l) => [l.name, l]));
+      // .dat override + real .py both count as Python.
+      expect(byName.get('Python')?.files).toBe(2);
+      expect(byName.get('Python')?.lines).toBe(15);
+      expect(byName.get('Python')?.bytes).toBe(90 + 20);
+      expect(byName.get('Python')?.color).toBe('#3572A5');
+      // Generated and documentation files appear nowhere.
+      expect(byName.has('Markdown')).toBe(false);
+      expect(byName.has('Other')).toBe(false);
+      expect(r.bar.some((l) => l.name === 'Python')).toBe(true);
+    } finally {
+      await rm(tmp.dir, { recursive: true, force: true });
+    }
   });
 });

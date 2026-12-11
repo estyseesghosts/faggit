@@ -1,6 +1,6 @@
 /** Diff parsing into structured hunks. */
 import type { Repo } from '../context';
-import { runGit } from './exec';
+import { assertSafeRev, runGit } from './exec';
 import { targetOf } from './repo';
 
 /** One diff line. */
@@ -90,9 +90,15 @@ export function parseNumstatZ(text: string): Array<{ added: number; deleted: num
     const m = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(tok);
     if (m) {
       let p = m[3];
-      if (!p && toks[i + 1]) p = toks[i + 1];
+      let consumed = 1;
+      if (!p) {
+        // Rename/copy in -z numstat: "added<TAB>deleted<TAB>\0<old>\0<new>\0"
+        // with an empty path field followed by two path tokens.
+        p = toks[i + 2] ?? toks[i + 1] ?? '';
+        consumed = 3;
+      }
       out.push({ added: m[1] === '-' ? -1 : Number(m[1]), deleted: m[2] === '-' ? -1 : Number(m[2]), path: p });
-      i++;
+      i += consumed;
     } else i++;
   }
   return out;
@@ -104,82 +110,135 @@ interface DiffOpts { maxDiffBytes: number; whitespace?: boolean; maxFiles?: numb
 async function buildFiles(
   repo: Repo,
   rawText: string,
-  patchFor: (oldPath: string, newPath: string) => Promise<string>,
+  patchFor: (oldPath: string, newPath: string) => Promise<{ text: string; truncated: boolean }>,
   opts: DiffOpts,
+  numstatText?: string,
 ): Promise<DiffFile[]> {
+  void repo;
   const raws = parseRawZ(rawText);
-  const files: DiffFile[] = [];
   const maxFiles = opts.maxFiles ?? 300;
-  for (const r of raws.slice(0, maxFiles)) {
+  // Numstat rows align with raw rows by index (same diff spec, same order).
+  // Binary files report -1/-1 there; that sentinel is propagated so a binary
+  // file is distinguishable from a 0/0 mode-only change (renderers clamp
+  // with Math.max(0, ...)).
+  const stats = numstatText ? parseNumstatZ(numstatText) : [];
+  const selected = raws.slice(0, maxFiles);
+  // Patch fetches run concurrently; the exec semaphore bounds how many git
+  // processes actually run at once. Promise.all preserves raw order.
+  return Promise.all(selected.map(async (r, idx) => {
     const oldPath = r.paths[0] ?? '';
     const newPath = r.paths[r.paths.length - 1] ?? oldPath;
-    const patch = await patchFor(oldPath, newPath);
-    const binary = patch.includes('Binary files') || patch.includes('GIT binary patch');
+    const fetched = await patchFor(oldPath, newPath);
+    const patch = fetched.text;
+    const stat = stats[idx];
+    const binary = patch.includes('Binary files') || patch.includes('GIT binary patch') || stat?.added === -1;
     const hunks = binary ? [] : parsePatch(patch);
-    let added = 0; let deleted = 0;
-    for (const h of hunks) for (const l of h.lines) { if (l.kind === 'add') added++; if (l.kind === 'del') deleted++; }
-    const truncated = patch.length > opts.maxDiffBytes;
-    files.push({
+    let hunkAdded = 0; let hunkDeleted = 0;
+    for (const h of hunks) for (const l of h.lines) { if (l.kind === 'add') hunkAdded++; if (l.kind === 'del') hunkDeleted++; }
+    const added = stat ? stat.added : hunkAdded;
+    const deleted = stat ? stat.deleted : hunkDeleted;
+    const truncated = fetched.truncated || patch.length > opts.maxDiffBytes;
+    return {
       status: r.status, oldPath, newPath, oldMode: r.oldMode, newMode: r.newMode,
       oldSha: r.oldSha, newSha: r.newSha, similarity: r.similarity,
       added, deleted, binary, patch: truncated ? patch.slice(0, opts.maxDiffBytes) : patch, hunks, truncated,
-    });
+    };
+  }));
+}
+
+/** Pathspecs for a per-file patch: both paths for a rename (verified: old
+ * path alone yields a deletion patch, new path alone an addition, both
+ * together the rename patch), otherwise the single path. */
+function patchPaths(oldPath: string, newPath: string): string[] {
+  if (oldPath && newPath && oldPath !== newPath) return [oldPath, newPath];
+  return [newPath || oldPath];
+}
+
+/** assertSafeRev as a value-or-null for diff entry points. */
+function safeRev(rev: string): string | null {
+  try {
+    return assertSafeRev(rev);
+  } catch {
+    return null;
   }
-  return files;
+}
+
+/** Empty-tree object id for root-commit diffs, by hash length. */
+function emptyTreeFor(sha: string): string {
+  return sha.length === 64
+    ? '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813'
+    : '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 }
 
 /** Diff between two revs (commit vs parent, or range endpoints) via diff-tree. */
 export async function diffTree(repo: Repo, from: string, to: string, opts: DiffOpts): Promise<DiffFile[]> {
+  const safeFrom = safeRev(from);
+  const safeTo = safeRev(to);
+  if (!safeFrom || !safeTo) return [];
   const wflag = opts.whitespace ? ['-w'] : [];
-  const raw = await runGit(targetOf(repo), ['diff-tree', '-r', '-M', '-C', '--raw', '-z', ...wflag, from, to]);
+  const [raw, numstat] = await Promise.all([
+    runGit(targetOf(repo), ['diff-tree', '-r', '-M', '-C', '--raw', '-z', ...wflag, '--end-of-options', safeFrom, safeTo]),
+    runGit(targetOf(repo), ['diff', '--numstat', '-z', '-M', '-C', ...wflag, '--end-of-options', safeFrom, safeTo]),
+  ]);
   if (!raw.ok) return [];
-  return buildFiles(repo, raw.text, async (oldPath) => {
-    const pathArg = oldPath || '';
-    const r = await runGit(targetOf(repo), ['diff', '--no-ext-diff', '--no-textconv', '-p', ...wflag, from, to, '--', pathArg], { maxBytes: 8 * 1024 * 1024 });
-    return r.ok ? r.text : '';
-  }, opts);
+  return buildFiles(repo, raw.text, async (oldPath, newPath) => {
+    const r = await runGit(targetOf(repo), ['diff', '--no-ext-diff', '--no-textconv', '-p', '-M', '-C', ...wflag, '--end-of-options', safeFrom, safeTo, '--', ...patchPaths(oldPath, newPath)], { maxBytes: 8 * 1024 * 1024 });
+    return { text: r.ok || r.truncated || r.timedOut ? r.text : '', truncated: r.truncated || r.timedOut };
+  }, opts, numstat.ok ? numstat.text : undefined);
 }
 
 /** Diff for a single commit vs first parent (or via diff-tree root handling). */
 export async function diffCommit(repo: Repo, sha: string, opts: DiffOpts & { parent?: string | null }): Promise<DiffFile[]> {
   // parent === null means a root commit (diff against the empty tree);
   // only an absent (undefined) option defaults to the first-parent rev.
-  const parent = opts.parent === undefined ? `${sha}^` : opts.parent;
+  const safeSha = safeRev(sha);
+  if (!safeSha) return [];
+  const parent = opts.parent === undefined ? `${safeSha}^` : opts.parent;
   const wflag = opts.whitespace ? ['-w'] : [];
+  const isRootRange = parent === null;
+  const safeParent = isRootRange ? null : safeRev(parent);
+  if (!isRootRange && !safeParent) return [];
+  const patchParent = isRootRange ? emptyTreeFor(safeSha) : (safeParent as string);
   const rawArgs = ['diff-tree', '-r', '-M', '-C', '--raw', '-z', ...wflag];
   // Root commit: diff-tree with --root.
-  const isRootRange = parent === null;
-  if (isRootRange) rawArgs.push('--root', sha);
-  else rawArgs.push(parent, sha);
-  const raw = await runGit(targetOf(repo), rawArgs);
+  if (isRootRange) rawArgs.push('--root', '--end-of-options', safeSha);
+  else rawArgs.push('--end-of-options', safeParent as string, safeSha);
+  const [raw, numstat] = await Promise.all([
+    runGit(targetOf(repo), rawArgs),
+    runGit(targetOf(repo), ['diff', '--numstat', '-z', '-M', '-C', ...wflag, '--end-of-options', patchParent, safeSha]),
+  ]);
   if (!raw.ok) return [];
-  return buildFiles(repo, raw.text, async (oldPath) => {
-    const args = ['diff', '-p', ...wflag];
-    if (!isRootRange) args.push(parent, sha); else args.push('4b825dc642cb6eb9a060e54bf8d69288fbee4904', sha);
-    args.push('--', oldPath);
-    const r = await runGit(targetOf(repo), args, { maxBytes: 8 * 1024 * 1024 });
-    return r.ok ? r.text : '';
-  }, opts);
+  return buildFiles(repo, raw.text, async (oldPath, newPath) => {
+    const r = await runGit(targetOf(repo), ['diff', '-p', '-M', '-C', ...wflag, '--end-of-options', patchParent, safeSha, '--', ...patchPaths(oldPath, newPath)], { maxBytes: 8 * 1024 * 1024 });
+    return { text: r.ok || r.truncated || r.timedOut ? r.text : '', truncated: r.truncated || r.timedOut };
+  }, opts, numstat.ok ? numstat.text : undefined);
 }
 
 /** Working tree diffs: staged (--cached) or unstaged (vs HEAD/worktree). */
 export async function diffWorktree(repo: Repo, staged: boolean, opts: DiffOpts): Promise<DiffFile[]> {
   const wflag = opts.whitespace ? ['-w'] : [];
   const rawArgs = ['diff', '--raw', '-z', '-M', '-C', ...wflag];
-  if (staged) rawArgs.push('--cached', 'HEAD');
-  const raw = await runGit(targetOf(repo), rawArgs);
+  if (staged) rawArgs.push('--cached', '--end-of-options', 'HEAD');
+  const numstatArgs = ['diff', '--numstat', '-z', '-M', '-C', ...wflag];
+  if (staged) numstatArgs.push('--cached', '--end-of-options', 'HEAD');
+  const [raw, numstat] = await Promise.all([
+    runGit(targetOf(repo), rawArgs),
+    runGit(targetOf(repo), numstatArgs),
+  ]);
   if (!raw.ok) return [];
   return buildFiles(repo, raw.text, async (oldPath, newPath) => {
-    const args = ['diff', '-p', ...wflag];
-    if (staged) args.push('--cached', 'HEAD');
-    args.push('--', staged ? newPath || oldPath : newPath || oldPath);
+    const args = ['diff', '-p', '-M', '-C', ...wflag];
+    if (staged) args.push('--cached', '--end-of-options', 'HEAD');
+    args.push('--', ...patchPaths(oldPath, newPath));
     const r = await runGit(targetOf(repo), args, { maxBytes: 8 * 1024 * 1024 });
-    return r.ok ? r.text : '';
-  }, opts);
+    return { text: r.ok || r.truncated || r.timedOut ? r.text : '', truncated: r.truncated || r.timedOut };
+  }, opts, numstat.ok ? numstat.text : undefined);
 }
 
 /** Combined (--cc) patch text for merge commits. */
 export async function combinedPatch(repo: Repo, sha: string): Promise<string> {
-  const r = await runGit(targetOf(repo), ['diff-tree', '-p', '--cc', sha], { maxBytes: 8 * 1024 * 1024 });
+  const safeSha = safeRev(sha);
+  if (!safeSha) return '';
+  const r = await runGit(targetOf(repo), ['diff-tree', '-p', '--cc', '--end-of-options', safeSha], { maxBytes: 8 * 1024 * 1024 });
   return r.ok ? r.text : '';
 }

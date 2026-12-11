@@ -1,10 +1,13 @@
 /** Blob reading, binary/LFS detection, disk-state, object location. */
 import { lstat } from 'node:fs/promises';
+
+/** Stat result type (node:fs/promises has no exported `Stats` member). */
+type FileStat = Awaited<ReturnType<typeof lstat>>;
 import { join } from 'node:path';
 import type { Repo } from '../context';
 import { runGit } from './exec';
 import { targetOf, pathExists } from './repo';
-import { catFileContents } from './catfile';
+import { catFileContents, revParseOid } from './catfile';
 
 /** LFS pointer fields. */
 export interface LfsPointer { oid: string; size: number; raw: string; }
@@ -32,16 +35,14 @@ export async function readBlobByOid(repo: Repo, oid: string): Promise<Uint8Array
 
 /** Reads blob at ref:path via rev-parse + cat-file. */
 export async function readBlobAt(repo: Repo, ref: string, path: string): Promise<Uint8Array | null> {
-  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${ref}:${path}`]);
-  if (!r.ok) return null;
-  const oid = r.text.trim();
+  const oid = await blobOidAt(repo, ref, path);
+  if (!oid) return null;
   return readBlobByOid(repo, oid);
 }
 
 /** Blob oid at ref:path. */
 export async function blobOidAt(repo: Repo, ref: string, path: string): Promise<string | null> {
-  const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${ref}:${path}`]);
-  return r.ok ? r.text.trim() : null;
+  return revParseOid(targetOf(repo), `${ref}:${path}`);
 }
 
 /** Local LFS object path if present. */
@@ -82,13 +83,18 @@ export type DiskState =
   | 'ignored' | 'deleted (still in HEAD)' | 'conflicted' | 'not on disk'
   | 'identical on disk' | 'differs on disk' | 'exists on disk';
 
-/** Computes disk state (no badge for bare: caller checks). */
+/**
+ * Computes disk state (no badge for bare: caller checks).
+ * `isDir` is the caller's tree-entry hint; it is honoured so directories
+ * never reach hash-object, but lstat remains authoritative when they
+ * disagree. Kept in the signature for existing callers.
+ */
 export async function diskState(repo: Repo, blobOid: string | null, relPath: string, isDir: boolean): Promise<DiskState> {
   if (!repo.worktreePath) return 'not on disk';
   const abs = join(repo.worktreePath, relPath);
-  let st;
+  let st: FileStat;
   try { st = await lstat(abs); } catch { return 'not on disk'; }
-  if (st.isDirectory()) return 'exists on disk';
+  if (isDir || st.isDirectory()) return 'exists on disk';
   if (!st.isFile()) return 'exists on disk';
   if (blobOid) {
     const r = await runGit(targetOf(repo), ['hash-object', '--', abs]);

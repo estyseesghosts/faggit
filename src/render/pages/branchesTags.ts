@@ -1,15 +1,13 @@
 /** Branches and Tags pages. */
 import type { AppState, Repo } from '../../context';
-import { html, raw, escapeHtml } from '../html';
-import { repoLayout } from './common';
-import { listBranches, listTags, listRemotesRefs, defaultBranch, verifyCommit, refStoragePath, headInfo, listRefs } from '../../git/refs';
-import { listCommits, countCommits } from '../../git/log';
-import { getRemotes, webUrls } from '../../git/remotes';
+import { html, raw, safeUrl } from '../html';
+import { repoLayout, refData, segTabBar } from './common';
+import { listTags, listRemotesRefs, refStoragePath, headInfo } from '../../git/refs';
+import { listCommits } from '../../git/log';
+import { webUrls } from '../../git/remotes';
 import { relTime, shortSha, fmtDate } from '../time';
 import { escapeRepoId, shortenHome } from '../../git/repo';
-import { encPath } from './repo';
 import { encodeRef, copyButton, avatar } from '../components/common';
-import { diffTree } from '../../git/diff';
 import { renderMarkdown } from '../markdown';
 import { runGit } from '../../git/exec';
 import { targetOf } from '../../git/repo';
@@ -21,16 +19,20 @@ function parseAheadBehind(ab: string): { ahead: number; behind: number } | null 
   return { ahead: Number(m[1]), behind: Number(m[2]) };
 }
 
+/** A branch counts as active when its last commit is within this window. */
+const RECENT_BRANCH_WINDOW_S = 90 * 86400;
+
 /** Branches page. */
 export async function branchesPage(state: AppState, repo: Repo, params: URLSearchParams): Promise<string> {
   const base = `/${escapeRepoId(repo.id)}`;
   const tab = params.get('tab') ?? 'overview';
   const q = (params.get('q') ?? '').toLowerCase();
-  const def = await defaultBranch(repo);
+  const rd = await refData(state, repo);
+  const def = rd.def;
   const head = await headInfo(repo);
-  const branches = await listBranches(repo);
+  const branches = rd.branches;
   const remotesRefs = await listRemotesRefs(repo);
-  const remotes = await getRemotes(repo, state.config.hostMap);
+  const remotes = rd.remotes;
   const wts = await worktreeList(repo).catch(() => []);
   const wtByBranch = new Map<string, string>();
   for (const w of wts) if (w.branch) wtByBranch.set(w.branch.replace(/^refs\/heads\//, ''), w.path);
@@ -49,18 +51,10 @@ export async function branchesPage(state: AppState, repo: Repo, params: URLSearc
     if (r.ok) mergedSet = new Set(r.text.split('\n').map((s) => s.trim()).filter(Boolean));
   }
   const filteredBranches = branches.filter((b) => !q || b.short.toLowerCase().includes(q));
-  const categorized = (b: (typeof branches)[number]): string[] => {
-    const cats: string[] = [];
-    if (b.short === def) cats.push('default');
-    if (b.committerdate && now - b.committerdate < 90 * 86400) cats.push('active');
-    else cats.push('stale');
-    if (mineBranches.has(b.short)) cats.push('yours');
-    return cats;
-  };
   let shown = filteredBranches;
   if (tab === 'yours') shown = filteredBranches.filter((b) => mineBranches.has(b.short));
-  else if (tab === 'active') shown = filteredBranches.filter((b) => b.committerdate && now - b.committerdate < 90 * 86400);
-  else if (tab === 'stale') shown = filteredBranches.filter((b) => !b.committerdate || now - b.committerdate >= 90 * 86400);
+  else if (tab === 'active') shown = filteredBranches.filter((b) => b.committerdate && now - b.committerdate < RECENT_BRANCH_WINDOW_S);
+  else if (tab === 'stale') shown = filteredBranches.filter((b) => !b.committerdate || now - b.committerdate >= RECENT_BRANCH_WINDOW_S);
   else if (tab === 'overview') {
     const defB = filteredBranches.filter((b) => b.short === def);
     const recent = [...filteredBranches].sort((a, b) => b.committerdate - a.committerdate).filter((b) => b.short !== def).slice(0, 5);
@@ -74,10 +68,8 @@ export async function branchesPage(state: AppState, repo: Repo, params: URLSearc
     let abUp: string | null = null;
     if (upstream) {
       const { aheadBehind } = await import('../../git/refs');
-      const upShort = upstream.replace(/^refs\/remotes\//, '');
       const ab = await aheadBehind(repo, upstream, b.short);
       abUp = `↑${ab.behind} ↓${ab.ahead}`;
-      void upShort;
     }
     const storage = await refStoragePath(repo, b.fullRef);
     const checkedOut = head.branch === b.short;
@@ -96,11 +88,9 @@ ${isMerged ? html` <span class="badge merged">merged</span>` : ''}
 <td>${abDefault ? html`<span class="abbar" title="ahead ${abDefault.ahead}, behind ${abDefault.behind}">↑${abDefault.ahead} ↓${abDefault.behind}</span>` : '—'}</td>
 <td>${upstream ? html`<code class="small">${upstream.replace(/^refs\/remotes\//, '')}</code> ${abUp ?? ''}` : '—'}</td>
 <td class="small"><code title="${storage}">${shortenHome(storage)}</code> ${copyButton(storage, '')}
-<div><a href="${base}/-/compare/${encodeURIComponent(def ?? 'HEAD')}...${encodeURIComponent(b.short)}">compare</a>${remoteTree ? html` · <a href="${remoteTree}">view on remote</a>` : ''}</div></td>
+<div><a href="${base}/-/compare/${encodeURIComponent(def ?? 'HEAD')}...${encodeURIComponent(b.short)}">compare</a>${remoteTree ? html` · <a href="${safeUrl(remoteTree)}">view on remote</a>` : ''}</div></td>
 </tr>`);
-    void categorized;
   }
-  const tabLink = (t: string, label: string): ReturnType<typeof html> => html`<a class="seg ${tab === t ? 'active' : ''}" href="${base}/-/branches?tab=${t}">${label}</a>`;
   let bodyContent: ReturnType<typeof html>;
   if (tab === 'remote') {
     const byRemote = new Map<string, typeof remotesRefs>();
@@ -108,19 +98,27 @@ ${isMerged ? html` <span class="badge merged">merged</span>` : ''}
       const remoteName = r.short.split('/')[0];
       const list = byRemote.get(remoteName) ?? []; list.push(r); byRemote.set(remoteName, list);
     }
-    bodyContent = html`${[...byRemote.entries()].map(([name, list]) => html`<section class="panesection"><h3>${name}</h3><table class="datatable"><tbody>${list.map((r) => html`<tr><td><a href="${base}/-/tree/${encodeRef(r.short)}/">${r.short}</a> ${r.short.endsWith('/HEAD') ? '<span class="badge">remote HEAD</span>' : ''}</td><td>${r.subject}</td><td>${relTime(r.committerdate)}</td></tr>`)}</tbody></table></section>`)}`;
+    bodyContent = html`${[...byRemote.entries()].map(([name, list]) => html`<section class="panesection"><h3>${name}</h3><table class="datatable"><tbody>${list.map((r) => html`<tr><td><a href="${base}/-/tree/${encodeRef(r.short)}/">${r.short}</a> ${r.short.endsWith('/HEAD') ? html`<span class="badge">remote HEAD</span>` : ''}</td><td>${r.subject}</td><td>${relTime(r.committerdate)}</td></tr>`)}</tbody></table></section>`)}`;
   } else {
     bodyContent = html`<table class="datatable"><thead><tr><th>Branch</th><th>Last commit</th><th>vs default</th><th>Upstream</th><th>Ref storage</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="5" class="muted">No branches.</td></tr>`}</tbody></table>`;
   }
   const body = html`
 <div class="pagehead"><h1>Branches</h1></div>
-<div class="tabbar">${tabLink('overview', 'Overview')}${tabLink('yours', 'Yours')}${tabLink('active', 'Active')}${tabLink('stale', 'Stale')}${tabLink('all', 'All')}${tabLink('remote', 'Remote')}</div>
-<form method="get" class="toolbar"><input type="hidden" name="tab" value="${tab}"><label class="field"><span>Search:</span><input name="q" value="${escapeHtml(q)}" placeholder="Branch name…" aria-label="Search branches"></label><button type="submit">Search</button></form>
+${segTabBar([
+    { key: 'overview', label: 'Overview', href: `${base}/-/branches?tab=overview` },
+    { key: 'yours', label: 'Yours', href: `${base}/-/branches?tab=yours` },
+    { key: 'active', label: 'Active', href: `${base}/-/branches?tab=active` },
+    { key: 'stale', label: 'Stale', href: `${base}/-/branches?tab=stale` },
+    { key: 'all', label: 'All', href: `${base}/-/branches?tab=all` },
+    { key: 'remote', label: 'Remote', href: `${base}/-/branches?tab=remote` },
+  ], tab, 'Branches')}
+<form method="get" class="toolbar"><input type="hidden" name="tab" value="${tab}"><label class="field"><span>Search:</span><input name="q" value="${q}" placeholder="Branch name…" aria-label="Search branches"></label><button type="submit">Search</button></form>
 ${bodyContent}`;
   return repoLayout(state, repo, 'Branches', 'branches', body);
 }
 
-/** Sort tags version-aware descending by creatordate. */
+/** Sort tags descending by creatordate (newest first). Version-aware
+ * ordering lives in `previousTag` below, not here. */
 function sortTags(tags: Awaited<ReturnType<typeof listTags>>): typeof tags {
   return [...tags].sort((a, b) => b.creatordate - a.creatordate);
 }
@@ -134,8 +132,6 @@ export async function tagsPage(state: AppState, repo: Repo, params: URLSearchPar
   const rows = tags.map((t) => {
     const annotated = t.type === 'tag';
     const target = t.peeled || t.objectname;
-    const sig = annotated ? '' : '';
-    void sig;
     return html`<tr class="tablerow">
 <td><a href="${base}/-/tags/${encodeRef(t.short)}"><strong>${t.short}</strong></a> <span class="badge">${annotated ? 'annotated' : 'lightweight'}</span></td>
 <td>${t.authorName} <span class="muted small">${fmtDate(t.creatordate)} (${relTime(t.creatordate)})</span></td>
@@ -146,7 +142,7 @@ export async function tagsPage(state: AppState, repo: Repo, params: URLSearchPar
   });
   const body = html`
 <div class="pagehead"><h1>Tags</h1></div>
-<form method="get" class="toolbar"><label class="field"><span>Search:</span><input name="q" value="${escapeHtml(q)}" placeholder="Tag name…" aria-label="Search tags"></label><button type="submit">Search</button></form>
+<form method="get" class="toolbar"><label class="field"><span>Search:</span><input name="q" value="${q}" placeholder="Tag name…" aria-label="Search tags"></label><button type="submit">Search</button></form>
 <table class="datatable"><thead><tr><th>Tag</th><th>Tagger / date</th><th>Message</th><th>Target</th><th>Downloads</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="5" class="muted">No tags.</td></tr>`}</tbody></table>`;
   return repoLayout(state, repo, 'Tags', 'tags', body);
 }
@@ -171,7 +167,7 @@ export async function tagDetailPage(state: AppState, repo: Repo, name: string): 
   const base = `/${escapeRepoId(repo.id)}`;
   const tags = await listTags(repo);
   const tag = tags.find((t) => t.short === name);
-  if (!tag) return repoLayout(state, repo, 'Tag', 'tags', html`<div class="box muted">Tag not found: ${escapeHtml(name)}</div>`);
+  if (!tag) return repoLayout(state, repo, 'Tag', 'tags', html`<div class="box muted">Tag not found: ${name}</div>`);
   const targetSha = tag.peeled || tag.objectname;
   let message = '';
   if (tag.type === 'tag') {

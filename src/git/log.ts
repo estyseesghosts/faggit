@@ -1,7 +1,7 @@
 /** Commit listing, graph lanes, last-commit-per-entry. */
 import { existsSync } from 'node:fs';
 import type { Repo } from '../context';
-import { runGit } from './exec';
+import { assertSafeRev, runGit } from './exec';
 import { targetOf } from './repo';
 
 /** A commit summary row. */
@@ -39,17 +39,40 @@ function logFormat(withBody: boolean): string {
   return fields.join(`%x1f`) + `%x1e`;
 }
 
-/** Parses log output in REC/FIELD format. */
-export function parseLog(text: string): CommitInfo[] {
-  const out: CommitInfo[] = [];
+/** Parses a unix timestamp field, defaulting non-finite values to 0. */
+function unixTime(value: string | undefined): number {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Shared splitter for REC/FIELD-delimited output: returns one field array
+ * per non-empty record. A crafted commit body containing REC splits into
+ * bogus records; callers validate record shape (e.g. sha) before use.
+ */
+export function parseDelimitedRecords(text: string): string[][] {
+  const out: string[][] = [];
   for (const rec of text.split(REC)) {
     const trimmed = rec.replace(/^\n/, '');
     if (!trimmed.trim()) continue;
-    const f = trimmed.split(FIELD);
+    out.push(trimmed.split(FIELD));
+  }
+  return out;
+}
+
+/** Parses log output in REC/FIELD format. */
+export function parseLog(text: string): CommitInfo[] {
+  const out: CommitInfo[] = [];
+  for (const f of parseDelimitedRecords(text)) {
+    const sha = f[0] ?? '';
+    // A genuine %H field is a full 40-hex (SHA-1) or 64-hex (SHA-256) id.
+    // Records failing this are fragments from a REC byte embedded in a
+    // crafted commit message, not commits.
+    if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
     out.push({
-      sha: f[0] ?? '', parents: (f[1] ?? '').split(/\s+/).filter(Boolean),
-      authorName: f[2] ?? '', authorEmail: f[3] ?? '', authorDate: Number(f[4] ?? 0),
-      committerName: f[5] ?? '', committerEmail: f[6] ?? '', committerDate: Number(f[7] ?? 0),
+      sha, parents: (f[1] ?? '').split(/\s+/).filter(Boolean),
+      authorName: f[2] ?? '', authorEmail: f[3] ?? '', authorDate: unixTime(f[4]),
+      committerName: f[5] ?? '', committerEmail: f[6] ?? '', committerDate: unixTime(f[7]),
       subject: f[8] ?? '', decorations: f[9] ?? '', signature: f[10] ?? '',
       body: f.slice(11).join(FIELD),
     });
@@ -90,23 +113,37 @@ export async function listCommits(repo: Repo, opts: LogOptions): Promise<CommitI
   if (opts.author) args.push(`--author=${opts.author}`);
   if (opts.since) args.push(`--since=${opts.since}`);
   if (opts.until) args.push(`--until=${opts.until}`);
-  if (opts.grep) { args.push('--grep', opts.grep, '-i'); }
+  if (opts.grep) { args.push(`--grep=${opts.grep}`, '-i'); }
   if (opts.pickaxe) args.push(`-S${opts.pickaxe}`);
   if (opts.regexChange) args.push(`-G${opts.regexChange}`);
   if (opts.allRefs) args.push('--all');
-  else if (opts.ref) args.push(opts.ref);
+  else if (opts.ref) {
+    try {
+      args.push('--end-of-options', assertSafeRev(opts.ref));
+    } catch {
+      return [];
+    }
+  }
   if (opts.path) { args.push('--', opts.path); }
   const r = await runGit(targetOf(repo), args, { maxBytes: 64 * 1024 * 1024 });
-  if (!r.ok) return [];
+  if (!r.ok || r.truncated || r.timedOut) return [];
   return parseLog(r.text.replace(/\x00/g, ''));
 }
 
 /** Counts commits reachable from ref (optionally path-limited). */
 export async function countCommits(repo: Repo, ref: string, path?: string): Promise<number> {
-  const args = ['rev-list', '--count', ref];
+  let safeRef: string;
+  try {
+    safeRef = assertSafeRev(ref);
+  } catch {
+    return 0;
+  }
+  const args = ['rev-list', '--count', '--end-of-options', safeRef];
   if (path) args.push('--', path);
   const r = await runGit(targetOf(repo), args);
-  return r.ok ? Number(r.text.trim()) || 0 : 0;
+  if (!r.ok) return 0;
+  const n = Number(r.text.trim());
+  return Number.isFinite(n) ? n : 0;
 }
 
 /** Single commit by sha/rev. */
@@ -184,45 +221,53 @@ export async function lastCommitPerEntry(
   const result = new Map<string, EntryCommit>();
   if (entries.length === 0) return result;
   const prefix = dirPath ? `${dirPath.replace(/\/$/, '')}/` : '';
+  let safeRef: string;
+  try {
+    safeRef = assertSafeRev(ref);
+  } catch {
+    return result;
+  }
+  // Structured format (verified against git): each record starts with REC,
+  // then sha/ct/author/subject FIELD-separated, then a NUL terminator, a
+  // newline, and the NUL-separated --name-only paths. Splitting paths on
+  // NUL (not '\n') keeps filenames containing newlines intact, and the
+  // FIELD positions do not shift when author/subject are empty.
   const args = [
-    'log', '-z', '--format=%H%x00%ct%x00%an%x00%s%x00', '--name-only',
-    '--max-count=5000', ref, '--', dirPath || '.',
+    'log', '-z', '--format=%x1e%H%x1f%ct%x1f%an%x1f%s%x1f', '--name-only',
+    '--max-count=5000', '--end-of-options', safeRef, '--', dirPath || '.',
   ];
   const start = Date.now();
   const r = await runGit(targetOf(repo), args, { timeoutMs: 5000, maxBytes: 64 * 1024 * 1024 });
-  if (!r.ok) return result;
-  const records = r.text.split('\x00');
-  // -z --name-only format is awkward; parse heuristically: headers appear as
-  // "<sha>\0<ct>\0<author>\0<subject>\0\n<paths…>\0" groups. Fallback below
-  // reconstructs by scanning for 40-hex tokens.
-  let cur: { sha: string; date: number; author: string; subject: string } | null = null;
   const assign = (p: string, c: EntryCommit): void => {
     if (!p || p.startsWith('.git')) return;
     const rel = prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p;
     const child = rel.split('/')[0];
     if (child && entries.includes(child) && !result.has(child)) result.set(child, c);
   };
-  for (const tokRaw of records) {
-    const tok = tokRaw.replace(/^\n+/, '');
-    if (!tok) continue;
-    if (/^[0-9a-f]{40}$/.test(tok)) {
-      cur = { sha: tok, date: 0, author: '', subject: '' };
-      continue;
-    }
-    if (cur && cur.date === 0 && /^\d+$/.test(tok.trim())) { cur.date = Number(tok.trim()); continue; }
-    if (cur && cur.author === '' && cur.subject === '') { cur.author = tok; continue; }
-    if (cur && cur.subject === '') {
-      cur.subject = tok;
-      if (result.size >= entries.length) break;
-      continue;
-    }
-    if (cur) {
-      for (const line of tok.split('\n')) {
-        const p = line.trim();
-        if (p) assign(p, { sha: cur.sha, date: cur.date, author: cur.author, subject: cur.subject });
-      }
+  // Partial output (truncated/timed out) is not parsed as complete; the
+  // per-entry fallback below fills any unassigned entries accurately.
+  if (r.ok && !r.truncated && !r.timedOut) {
+    for (const rec of r.text.split(REC)) {
       if (result.size >= entries.length) break;
       if (Date.now() - start > 5000) break;
+      const trimmed = rec.replace(/^\n/, '');
+      if (!trimmed.trim()) continue;
+      const f = trimmed.split(FIELD);
+      const sha = f[0] ?? '';
+      if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
+      const cur: EntryCommit = { sha, date: unixTime(f[1]), author: f[2] ?? '', subject: f[3] ?? '' };
+      // Everything after the 4th FIELD is "\0[\n]<path>\0[<path>\0...]".
+      // Re-joining with FIELD first reconstructs paths containing FIELD.
+      const rest = f.slice(4).join(FIELD);
+      const toks = rest.split('\x00');
+      let first = true;
+      for (const tok of toks) {
+        if (!tok) continue;
+        const p = first ? tok.replace(/^\n/, '') : tok;
+        first = false;
+        if (p) assign(p, cur);
+        if (result.size >= entries.length) break;
+      }
     }
   }
   // Fallback per-entry for anything unassigned (keeps UI correct).
