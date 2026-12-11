@@ -23,12 +23,12 @@ export function pathBar(items: PathItem[]): Html {
   return html`<div class="pathbar" role="region" aria-label="On-disk paths">${items.map((it) => {
     const display = it.path ? shortenHome(it.path) : (it.text ?? '');
     const copyText = it.path ?? it.text ?? '';
-    const badge = it.badge
+    const badge = it.badge && it.badge !== display
       ? html` <a class="badge diskstate" href="${safeUrl(it.badgeHref ?? '#')}">${it.badge}</a>`
       : '';
     return html`<span class="pathitem"><span class="pathlabel">${it.label}:</span>
 <code class="pathtext" title="${copyText}">${display}</code>
-${copyButton(copyText)}${badge}</span>`;
+${copyButton(copyText, '')}${badge}</span>`;
   })}</div>`;
 }
 
@@ -107,7 +107,7 @@ export function repoTabs(repo: Repo, active: string, counts: TabCounts, refForCo
   const base = `/${escapeRepoId(repo.id)}`;
   const tab = (key: string, label: string, href: string, count?: number): Html =>
     html`<a class="tab ${active === key ? 'active' : ''}"
-href="${href}">${label}${count !== undefined ? html` <span class="pill">${count}</span>` : ''}</a>`;
+href="${href}">${label}${count !== undefined && count > 0 ? html` <span class="pill">${count}</span>` : ''}</a>`;
   // Primary tabs (the SPEC §1 views) left; local-state/utility tabs right-aligned as one group.
   const primary: Array<Html> = [
     tab('code', 'Code', `${base}/-/tree/${encodeRef(refForCode)}/`),

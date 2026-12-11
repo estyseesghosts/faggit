@@ -166,8 +166,8 @@ export function layout(
 aria-label="Global search">
 <button type="submit">Search</button>
 </form>
-<button type="button" id="theme-toggle" data-theme-toggle aria-label="Toggle theme">Theme</button>
-<button type="button" id="help-btn" aria-label="Keyboard shortcuts">?</button>
+<span class="topbar-actions"><button type="button" id="theme-toggle" data-theme-toggle aria-label="Toggle theme">Theme</button>
+<button type="button" id="help-btn" aria-label="Keyboard shortcuts">?</button></span>
 </header>
 ${opts.tabs ? opts.tabs.value : ''}
 ${opts.pathbar ? opts.pathbar.value : ''}
