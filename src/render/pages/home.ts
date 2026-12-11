@@ -200,8 +200,8 @@ function heatmapSvg(days: Map<string, number>): ReturnType<typeof html> {
       const key = date.toISOString().slice(0, 10);
       const n = days.get(key) ?? 0;
       const level = n === 0 ? 0 : Math.min(4, Math.ceil((n / max) * 4));
-      const colors = ['var(--border)', 'var(--heat1)', 'var(--heat2)', 'var(--heat3)', 'var(--heat4)'];
-      rects += `<rect x="${w * (cell + gap)}" y="${d * (cell + gap)}" width="${cell}" height="${cell}" rx="2" fill="${colors[level]}"><title>${key}: ${n} commits</title></rect>`;
+      const colors = ['var(--heat0)','var(--heat1)','var(--heat2)','var(--heat3)','var(--heat4)'];
+      rects += `<rect x="${w * (cell + gap)}" y="${d * (cell + gap)}" width="${cell}" height="${cell}" fill="${colors[level]}"><title>${key}: ${n} commits</title></rect>`;
     }
   }
   return raw(`<svg class="heatmap" viewBox="0 0 ${53 * (cell + gap)} ${7 * (cell + gap)}" role="img" aria-label="Contribution heatmap">${rects}</svg>`);
@@ -420,7 +420,7 @@ ${summary.description ? html`<div class="repodesc">${summary.description}</div>`
 ${summary.topics.length ? html`<div class="topics">${summary.topics.map((t) => html`<span class="chip">${t}</span>`)}</div>` : ''}
 </td>
 <td class="small muted">
-${summary.language || summary.license ? html`<div class="metaline">${summary.language ? html`<span class="langdotwrap"><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${summary.languageColor ?? '#999'}"/></svg> ${summary.language}</span>` : ''}${summary.language && summary.license ? ' · ' : ''}${summary.license ?? ''}</div>` : ''}
+${summary.language || summary.license ? html`<div class="metaline">${summary.language ? html`<span class="langdotwrap"><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${summary.languageColor ?? 'var(--muted)'}"/></svg> ${summary.language}</span>` : ''}${summary.language && summary.license ? ' · ' : ''}${summary.license ?? ''}</div>` : ''}
 <div class="metaline">${summary.branchCount} branches · ${summary.tagCount} tags</div>
 ${summary.dirty || summary.ahead || summary.behind ? html`<div class="metaline">${summary.dirty ? html`<span class="dirtydot">● ${summary.dirty} changed</span>` : ''}${summary.ahead || summary.behind ? html` · ↑${summary.ahead} ↓${summary.behind}` : ''}</div>` : ''}
 ${summary.updated ? html`<div class="metaline">Updated <time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time></div>` : ''}

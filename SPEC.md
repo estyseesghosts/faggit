@@ -564,8 +564,8 @@ single muted line inside the same block (rendered once, on every repo page); (3)
 the page pane itself. Tabs: primary **Code · Commits · Branches · Tags ·
 Insights** left-aligned, secondary **Status · Stashes · Worktrees · Nested ·
 Reflog · Search · About** right-aligned as one group (tabs with zero items
-remain visible but omit the count pill, except Nested/Worktrees which hide when
-empty), nonzero counts in pills. Each pane carries one toolbar directly above the content it
+remain visible but omit the count badge, except Nested/Worktrees which hide when
+empty), nonzero counts in badges. Each pane carries one toolbar directly above the content it
 controls (controls grouped with whitespace, groups separated by a rule, one
 control size per bar) and, where it has paging or meta text, a bottom bar (meta
 text left, pager/actions right).
@@ -786,8 +786,8 @@ no-cache` for branch refs, `immutable` for sha refs.
   excluded via `--skip` fallback). Total count shown for unfiltered views.
 - **Graph toggle** (`?graph=1`, or `/-/graph/<ref>`): adds SVG lane column.
   Lanes computed on the server from `--topo-order --format=%H %P` for the page
-  plus carried lane state (encoded in the cursor). Colors cycle a fixed 8-color
-  palette. Merge/fork edges drawn as curves. MUST handle octopus merges and
+  plus carried lane state (encoded in the cursor). Lane colours cycle a fixed
+  monochrome ink-intensity scale (§13). Merge/fork edges drawn as curves. MUST handle octopus merges and
   roots.
 
 ### 11.8 Commit — `/<repo>/-/commit/<sha>`
@@ -1007,8 +1007,7 @@ requests.
   localStorage (`data-theme` on `<html>`).
 - Layout follows the 2009 HIG layout principles (hig-09, Layout Guidelines pp.
   347–365; Windows; Controls grouping/bottom bar), adapted to scrolling web
-  pages — principles and structure only, visual styling (colors, type, radii)
-  unchanged pending a separate restyle pass. The normative core is the
+  pages — principles and structure only. The normative core is the
   equalities, not the example pixel values (source lists at most two levels,
   navigation only; one control size per pane; grouping by white space,
   separators or group boxes chosen by density): app frame / repo frame / pane
@@ -1026,17 +1025,36 @@ requests.
   a bottom bar; consistent collapsible source list and inspector panes
   (`data-pane-toggle`, persisted); fixed column contracts on the home repo
   table and the file table so long values ellipsize instead of crushing their
-  neighbours. Content model, pill counters, and label chips remain
-  GitHub-style.
-- System font stack for UI; `ui-monospace, SFMono-Regular, Menlo, Consolas,
-  monospace` for code; 12–13 px code size, 14 px UI.
-- Diff colors: added/removed line and word backgrounds for both themes, meeting
+  neighbours.
+- Visual design is the "Phosphor" Geist direction (`geist-design.md`),
+  adapted to a browser page: content surfaces are pure black (dark) or pure
+  white (light); frame bands (app frame, repo frame, table headers) use the
+  frame material with faint scan lines; regions are separated by 1 px
+  structure lines, not by grey fills; controls at rest are outline-only; the
+  rose gradient is reserved for the current selection and the single primary
+  action (Search); a selection beam marks the current nav item, and selected
+  code lines are a rose tint with an inset outline. Signal colours (Running,
+  Paused, Failed, Info, Debug) are used only for state. Corner radius is 0
+  everywhere.
+- Vendored Geist Sans (UI/prose) and Geist Mono (controls, code, numbers,
+  paths, metadata), both variable fonts served as local font assets from
+  `/_/static/` — no network fetch. Body text is 13 px, with type roles
+  following `geist-design.md` §6.2 (20 px pane headings, 12 px section
+  headings/descriptions, 12 px control labels, 13 px field/code text,
+  11 px metadata) adapted to the web.
+- Diff colors: added/removed line and word backgrounds for both themes,
+  re-derived from the Running/Failed signal tints and still meeting
   WCAG AA contrast for text.
-- Language colors from `languages.json`.
+- Language colors from `languages.json`. Data-viz exception: linguist
+  language colours, identicon avatars and syntax-highlighting hues are
+  domain content and keep their colours; the contribution heatmap, commit
+  graph and sparklines use a monochrome ink-intensity scale instead.
 - Responsive down to 768 px: single column with the detail pane first and source
   list/inspector following (collapsible via their toggles), no mobile-specific
   work beyond that.
-- No webfonts, no CSS framework, no inline styles in markup.
+- No CSS framework, no inline styles in markup. Browser-managed chrome (the
+  window frame, native tooltips and native checkboxes/selects) is out of
+  scope and is left as the browser/OS draws it.
 
 ---
 
@@ -1229,9 +1247,9 @@ timing rows above; not enforced by an automated perf test.)
 **Network / exposure**
 - Do not bind anything but `127.0.0.1`. Do not add CORS headers. Do not add a
   `--host` flag "for later".
-- Do not make outbound requests from server or client (no Gravatar, CDNs, fonts,
-  analytics, update checks). Avatars are locally generated identicons
-  (deterministic SVG from email hash).
+- Do not make outbound requests from server or client (no Gravatar, CDNs,
+  remote fonts, analytics, update checks). Avatars are locally generated
+  identicons (deterministic SVG from email hash).
 - Do not echo credentials from remote URLs or config anywhere (HTML, JSON, logs,
   error messages).
 
@@ -1321,3 +1339,17 @@ README.
   single-commit views only. Contributors chart/table reuse the one contributors
   walk. The global activity feed's commits are cached by fingerprint. Code
   frequency is capped (5 000 commits / 10 s) and returns partial data.
+- Phosphor Geist restyle (2026-12-11, chosen): adopt the Geist "Phosphor"
+  direction (`geist-design.md`) adapted for the web, replacing the
+  GitHub/Primer look. Decided: strict zero corner radius everywhere;
+  vendored Geist Sans/Mono variable fonts served locally from `/_/static/`
+  (assets, not runtime deps — the §3 table is unchanged); Search is the only
+  primary action (rose gradient); monochrome ink-intensity data-viz
+  (heatmap, graph, sparklines), with linguist colours, identicons and
+  syntax hues kept as domain content; a selection beam marks the current nav
+  item; code-line selection is a rose tint plus inset outline. Dropped from
+  `geist-design.md` as inapplicable to a browser page: window chrome,
+  inactive-window states and the per-window identity beam (§9 there), the
+  settings-window spec (§13 there), and the GPUI components. This supersedes
+  the "styling stays as-is until a separate restyle pass" note in the
+  2026-12-10 HIG entry above (§13 rewritten).

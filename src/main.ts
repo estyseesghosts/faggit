@@ -42,6 +42,12 @@ async function hashOf(text: string): Promise<string> {
   return hasher.digest('hex').slice(0, 12);
 }
 
+async function hashBytesOf(bytes: Uint8Array): Promise<string> {
+  const hasher = new Bun.CryptoHasher('sha256');
+  hasher.update(bytes);
+  return hasher.digest('hex');
+}
+
 /** Creates app state. */
 export async function createState(rootArg?: string): Promise<AppState> {
   const argv = process.argv.slice(2);
@@ -59,7 +65,26 @@ export async function createState(rootArg?: string): Promise<AppState> {
     return await file.text();
   };
   const [appCss, hljsCss, iconsSvg] = await Promise.all([readPub('app.css'), readPub('hljs.css'), readPub('icons.svg')]);
-  const staticHash = await hashOf([appJs, hljsJs, appCss, hljsCss, iconsSvg].join('\n'));
+  // Fonts are binary: same fail-fast, read as bytes instead of text.
+  const readPubBytes = async (name: string): Promise<Uint8Array> => {
+    const path = join(pub, name);
+    const file = Bun.file(path);
+    if (!(await file.exists())) throw new Error(`Missing public asset: ${name} (expected at ${path})`);
+    return new Uint8Array(await file.arrayBuffer());
+  };
+  const [geistSans, geistMono] = await Promise.all([
+    readPubBytes('fonts/Geist-VariableFont_wght.ttf'),
+    readPubBytes('fonts/GeistMono-VariableFont_wght.ttf'),
+  ]);
+  const fonts: Record<string, Uint8Array> = {
+    'geist-sans.ttf': geistSans,
+    'geist-mono.ttf': geistMono,
+  };
+  // Include each font's digest in the hash so changing a font busts cached assets.
+  const fontDigests = await Promise.all(
+    Object.entries(fonts).map(async ([name, bytes]) => `${name}:${await hashBytesOf(bytes)}`),
+  );
+  const staticHash = await hashOf([appJs, hljsJs, appCss, hljsCss, iconsSvg, ...fontDigests].join('\n'));
   const email = await globalEmail();
   const meEmails = [...config.me];
   if (email && !meEmails.map((e) => e.toLowerCase()).includes(email.toLowerCase())) meEmails.push(email);
@@ -67,7 +92,7 @@ export async function createState(rootArg?: string): Promise<AppState> {
     config, repos: [], byId: new Map(), byWorktree: new Map(),
     cache: new LruCache<unknown>(256 * 1024 * 1024),
     fingerprintMemo: new Map(),
-    lastScan: new Date(0), appJs, hljsJs, appCss, hljsCss, iconsSvg, staticHash,
+    lastScan: new Date(0), appJs, hljsJs, appCss, hljsCss, iconsSvg, fonts, staticHash,
     meEmails, scanCount: 0,
   };
   return state;

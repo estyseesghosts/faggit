@@ -162,9 +162,11 @@ export function layout(
 <header class="topbar">
 <a class="brand" href="/">${icon('repo').value} gitshelf</a>
 <form class="globalsearch" action="/_/search" method="get" role="search">
+${icon('search').value}
 <input name="q" type="search" placeholder="Search repositories and code… (/)"
 aria-label="Global search">
-<button type="submit">Search</button>
+<span class="searchhint" aria-hidden="true">/</span>
+<button type="submit" class="btn primary">Search</button>
 </form>
 <span class="topbar-actions"><button type="button" id="theme-toggle" data-theme-toggle aria-label="Toggle theme">Theme</button>
 <button type="button" id="help-btn" aria-label="Keyboard shortcuts">?</button></span>

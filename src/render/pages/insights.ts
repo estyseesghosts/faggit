@@ -59,7 +59,7 @@ export async function insightsPage(state: AppState, repo: Repo, refParam: string
   const bars: Array<ReturnType<typeof html>> = [];
   weeksArr.forEach((v, i) => {
     const h = Math.max(1, (v / maxWeek) * 80);
-    bars.push(html`<rect x="${i * 4}" y="${(90 - h).toFixed(1)}" width="3" height="${h.toFixed(1)}" fill="var(--accent)"><title>${v} commits</title></rect>`);
+    bars.push(html`<rect x="${i * 4}" y="${(90 - h).toFixed(1)}" width="3" height="${h.toFixed(1)}" fill="var(--spark)"><title>${v} commits</title></rect>`);
   });
   const activitySvg = html`<svg class="activitybars" width="212" height="92" viewBox="0 0 212 92" role="img" aria-label="52 week activity">${bars}</svg>`;
   const codeFreqFrag = `/_/frag/codefreq?repo=${encodeURIComponent(repo.id)}&ref=${encodeURIComponent(ref)}`;
@@ -99,7 +99,7 @@ export async function contributorsPage(state: AppState, repo: Repo, refParam: st
   const ref = refParam ?? def;
   const sha = await verifyCommit(repo, ref);
   const contribs = sha ? await contributors(repo, sha) : [];
-  const palette = ['#0969da', '#8250df', '#1a7f37', '#bc4c00', '#bf3989', '#57606a', '#9a6700', '#0a3069', '#cf222e', '#1f883d'];
+  const palette = ['var(--graph-1)','var(--graph-2)','var(--graph-3)','var(--graph-4)','var(--graph-5)','var(--graph-6)','var(--graph-7)','var(--graph-8)'];
   let chart: ReturnType<typeof html> = html``;
   if (sha && contribs.length) {
     const top = contribs.slice(0, 20);
@@ -175,8 +175,8 @@ export async function codeFrequencyFragment(repo: Repo, ref: string): Promise<st
   data.forEach((d, i) => {
     const hAdd = (d.added / max) * 60;
     const hDel = (d.deleted / max) * 60;
-    rects += `<rect x="${(i * bw).toFixed(1)}" y="${(70 - hAdd).toFixed(1)}" width="${Math.max(1, bw - 0.5)}" height="${hAdd.toFixed(1)}" fill="#1a7f37"><title>+${d.added} −${d.deleted} (week of ${new Date(d.week * 1000).toISOString().slice(0, 10)})</title></rect>`;
-    rects += `<rect x="${(i * bw).toFixed(1)}" y="${(70 + hAdd).toFixed(1)}" width="${Math.max(1, bw - 0.5)}" height="${hDel.toFixed(1)}" fill="#cf222e"><title>+${d.added} −${d.deleted}</title></rect>`;
+    rects += `<rect x="${(i * bw).toFixed(1)}" y="${(70 - hAdd).toFixed(1)}" width="${Math.max(1, bw - 0.5)}" height="${hAdd.toFixed(1)}" fill="var(--add-fg)"><title>+${d.added} −${d.deleted} (week of ${new Date(d.week * 1000).toISOString().slice(0, 10)})</title></rect>`;
+    rects += `<rect x="${(i * bw).toFixed(1)}" y="${(70 + hAdd).toFixed(1)}" width="${Math.max(1, bw - 0.5)}" height="${hDel.toFixed(1)}" fill="var(--del-fg)"><title>+${d.added} −${d.deleted}</title></rect>`;
   });
   return `<svg width="620" height="140" viewBox="0 0 620 140" role="img" aria-label="Code frequency"><line x1="0" y1="70" x2="620" y2="70" stroke="var(--border)"/>${rects}</svg><div class="muted small">${data.length} weeks · green additions above axis, red deletions below.</div>`;
 }

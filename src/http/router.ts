@@ -25,18 +25,23 @@ import { join } from 'node:path';
 
 /** Static assets served from state. */
 function staticResponse(state: AppState, name: string, req: Request): Response {
-  const map: Record<string, { body: string; type: string }> = {
+  const map: Record<string, { body: string | Uint8Array; type: string }> = {
     'app.js': { body: state.appJs, type: 'application/javascript; charset=utf-8' },
     'hljs.js': { body: state.hljsJs, type: 'application/javascript; charset=utf-8' },
     'app.css': { body: state.appCss, type: 'text/css; charset=utf-8' },
     'hljs.css': { body: state.hljsCss, type: 'text/css; charset=utf-8' },
     'icons.svg': { body: state.iconsSvg, type: 'image/svg+xml' },
   };
+  // Binary fonts (geist-sans.ttf / geist-mono.ttf), keyed by served name.
+  for (const [fontName, body] of Object.entries(state.fonts)) {
+    map[fontName] = { body, type: 'font/ttf' };
+  }
   const hit = map[name];
   if (!hit) return notFound('Static asset not found');
   const etag = `"${state.staticHash}-${name}"`;
   if (etagMatches(req.headers.get('if-none-match'), etag)) return new Response(null, { status: 304, headers: { ETag: etag } });
-  return withSecurity(new Response(hit.body, { headers: { 'Content-Type': hit.type, ETag: etag, 'Cache-Control': 'public, max-age=3600' } }), HTML_CSP);
+  // Uint8Array bodies are accepted by Response at runtime (see RawBody in respond.ts).
+  return withSecurity(new Response(hit.body as BodyInit, { headers: { 'Content-Type': hit.type, ETag: etag, 'Cache-Control': 'public, max-age=3600' } }), HTML_CSP);
 }
 
 /** Candidate ref names for a repo (computed fresh, small). */

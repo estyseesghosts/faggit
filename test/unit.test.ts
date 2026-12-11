@@ -930,7 +930,7 @@ describe('fingerprint memo TTL and invalidation', () => {
         config: defaultConfig(), repos: [], byId: new Map(), byWorktree: new Map(),
         cache: new LruCache<unknown>(1024 * 1024), fingerprintMemo: new Map(),
         lastScan: new Date(0), appJs: '', hljsJs: '', appCss: '', hljsCss: '',
-        iconsSvg: '', staticHash: '', meEmails: [], scanCount: 0,
+        iconsSvg: '', fonts: {}, staticHash: '', meEmails: [], scanCount: 0,
       };
       const first = await fingerprint(state, tmp.repo);
       await tmp.write('f.txt', 'one\ntwo\n');

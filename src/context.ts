@@ -37,6 +37,9 @@ export interface AppState {
   appCss: string;
   hljsCss: string;
   iconsSvg: string;
+  // Binary font assets by served name (e.g. geist-sans.ttf), loaded in main.ts.
+  // Binary font assets keyed by served name (geist-sans.ttf, geist-mono.ttf).
+  fonts: Record<string, Uint8Array>;
   staticHash: string;
   meEmails: string[];
   scanCount: number;

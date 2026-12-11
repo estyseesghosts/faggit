@@ -259,8 +259,7 @@ export function commitGroup(dateLabel: string, rows: Array<Html>): Html {
 /** SVG commit graph for a page of commits. */
 export function graphSvg(commits: CommitInfo[]): Html {
   const data = computeLanes(commits);
-  const palette = ['#0969da', '#8250df', '#1a7f37', '#bc4c00',
-    '#bf3989', '#57606a', '#9a6700', '#0a3069'];
+  const palette = ['var(--graph-1)','var(--graph-2)','var(--graph-3)','var(--graph-4)','var(--graph-5)','var(--graph-6)','var(--graph-7)','var(--graph-8)'];
   const laneW = 12; const rowH = 20;
   const width = Math.max(1, data.maxLane + 1) * laneW;
   const height = commits.length * rowH;
@@ -296,7 +295,7 @@ width="${Math.max(1, bw - 0.5).toFixed(1)}" height="${bh.toFixed(1)}">
 <title>${title ? `${escapeHtml(title)}: ` : ''}${v} commits</title></rect>`;
   });
   return raw(`<svg class="sparkline" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"
-aria-label="Activity sparkline"><g fill="var(--accent)">${rects}</g></svg>`);
+aria-label="Activity sparkline"><g fill="var(--spark)">${rects}</g></svg>`);
 }
 
 interface LanguageStat {
