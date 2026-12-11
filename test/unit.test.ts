@@ -10,7 +10,7 @@ import { parseGrepZ } from '../src/git/grep';
 import { parseLfsPointer } from '../src/git/blob';
 import { parseRemoteUrl, redactUrl, redactText, webTypeForHost, webUrls, webBaseFor } from '../src/git/remotes';
 import { detectLicenseText, normalizeLicenseField } from '../src/git/meta';
-import { languageForPath, languageFromShebang, isVendoredPath, parseGrepLineCounts } from '../src/git/stats';
+import { languageForPath, languageFromShebang, isVendoredPath, parseGrepLineCounts, repoActivity } from '../src/git/stats';
 import { languageBar } from '../src/render/components/common';
 import { splitHighlightedLines } from '../src/render/highlight';
 import { escapeHtml, html, raw, scriptJson, safeUrl, decodeHtmlEntities } from '../src/render/html';
@@ -23,7 +23,7 @@ import { diffView } from '../src/render/components/diffview';
 import type { DiffFile } from '../src/git/diff';
 import type { AppState } from '../src/context';
 import { matchesIgnore, loadConfig, defaultConfig } from '../src/config';
-import { LruCache, approxBytes, buildWarmCacheData, parseWarmCacheData, isWarmSummaryValue, saveWarmSummaries, loadWarmSummaries, saveWarmCache, loadWarmCache } from '../src/cache';
+import { LruCache, approxBytes, buildWarmCacheData, parseWarmCacheData, isWarmSummaryValue, isHomeActivityValue, saveWarmSummaries, loadWarmSummaries, loadWarmEntries, saveWarmCache, loadWarmCache } from '../src/cache';
 import { makeTempRepo } from './repo-fixture';
 import { mkdir, writeFile, symlink, rm, mkdtemp, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -580,6 +580,58 @@ describe('warm disk cache', () => {
     expect(parseWarmCacheData({ version: 1, savedAt: 'x', summaries: [{ key: 'summary:x:y', value: { bad: 1 }, bytes: 3 }] })?.summaries).toHaveLength(0);
     await expect(saveWarmCache(dir, '../escape.json', doc)).rejects.toThrow('escapes');
     await rm(dir, { recursive: true, force: true });
+  });
+  test('round-trips home activity and rejects malformed values', async () => {
+    const dir = join(process.env.TMPDIR ?? '/tmp', `gitshelf-warm-activity-${process.pid}`);
+    await rm(dir, { recursive: true, force: true });
+    const cache = new LruCache<unknown>(1024 * 1024);
+    const activity = { mine: true, heat: [['2026-12-09', 3], ['2026-12-10', 1]] as Array<[string, number]> };
+    cache.set('home:alpha:abc:ada@example.com', activity, approxBytes(activity));
+    cache.set('home:bad:abc:x', { mine: 'yes', heat: [] }, 10);
+    cache.set('other:key', { nope: true }, 10);
+    const doc = buildWarmCacheData(cache, '2026-01-01T00:00:00.000Z');
+    expect(doc.summaries).toHaveLength(0);
+    expect(doc.activity).toHaveLength(1);
+    expect(doc.activity[0]?.key).toBe('home:alpha:abc:ada@example.com');
+    const parsed = parseWarmCacheData(doc);
+    expect(parsed?.activity).toHaveLength(1);
+    await saveWarmCache(dir, 'warm.json', doc);
+    const loaded = await loadWarmEntries(dir);
+    expect(loaded.summaries).toHaveLength(0);
+    expect(loaded.activity).toHaveLength(1);
+    expect(isHomeActivityValue(loaded.activity[0]?.value)).toBe(true);
+    await rm(dir, { recursive: true, force: true });
+  });
+  test('home activity guard', () => {
+    expect(isHomeActivityValue({ mine: true, heat: [] })).toBe(true);
+    expect(isHomeActivityValue({ mine: false, heat: [['2026-01-02', 2]] })).toBe(true);
+    expect(isHomeActivityValue({ mine: true, heat: [['2026-02-30', 1]] })).toBe(false);
+    expect(isHomeActivityValue({ mine: true, heat: [['2026-01-02', -1]] })).toBe(false);
+    expect(isHomeActivityValue({ mine: true, heat: [['2026-01-02', 1.5]] })).toBe(false);
+    expect(isHomeActivityValue({ mine: 'yes', heat: [] })).toBe(false);
+    expect(isHomeActivityValue({ mine: true, heat: [['2026-01-02']] })).toBe(false);
+    expect(isHomeActivityValue(null)).toBe(false);
+  });
+});
+
+describe('repo activity walk', () => {
+  test('returns aligned stamps and authors, newest first, capped', async () => {
+    const t = await makeTempRepo('gitshelf-activity-');
+    try {
+      await t.write('a.txt', 'a');
+      t.commitAll('one');
+      await t.write('b.txt', 'b');
+      t.commitAll('two');
+      const all = await repoActivity(t.repo);
+      expect(all.stamps.length).toBeGreaterThanOrEqual(2);
+      expect(all.authors).toHaveLength(all.stamps.length);
+      expect(all.authors.every((e) => e === 'ada@example.com')).toBe(true);
+      const capped = await repoActivity(t.repo, 1);
+      expect(capped.stamps).toHaveLength(1);
+      expect(capped.stamps[0]).toBe(all.stamps[0]);
+    } finally {
+      await rm(t.dir, { recursive: true, force: true });
+    }
   });
 });
 

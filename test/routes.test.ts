@@ -187,6 +187,16 @@ describe('route smoke', () => {
     expect(raw.status).toBe(200);
   }, 120000);
 
+  test('home activity fragment is global (no repo parameter needed)', async () => {
+    const count = await get('/_/frag/homeactivity?part=count');
+    expect(count.status).toBe(200);
+    expect((await count.text()).trim()).toMatch(/^\d+$/);
+    const section = await get('/_/frag/homeactivity');
+    expect(section.status).toBe(200);
+    const text = await section.text();
+    expect(text === '' || text.includes('heatmapwrap')).toBe(true);
+  }, 120000);
+
   test(':worktree commits route redirects to status', async () => {
     const res = await get('/alpha/-/commits/%3Aworktree');
     expect(res.status).toBe(302);
