@@ -201,6 +201,29 @@ function initFragments(): void {
     void fetch(url, { headers: { Accept: 'text/html' } })
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
       .then((htmlText) => {
+        if (el.getAttribute('data-frag-patch') === 'lastcommits') {
+          // Bare `<tr data-entry>` rows: parse them inside a table host so
+          // table-row markup is preserved, then move each row's cells into
+          // the matching main-table row and drop the container.
+          const host = document.createElement('table');
+          host.innerHTML = htmlText;
+          host.querySelectorAll<HTMLTableRowElement>('tr[data-entry]').forEach((fragRow) => {
+            const name = fragRow.getAttribute('data-entry');
+            if (name === null) return;
+            // Compare attribute values directly: entry names are untrusted
+            // text and must not be interpolated into a CSS selector.
+            const targetRow = Array.from(document.querySelectorAll<HTMLTableRowElement>('tr[data-entry]'))
+              .find((r) => r.getAttribute('data-entry') === name);
+            if (!targetRow) return;
+            for (const cellSelector of ['[data-lc]', '[data-date]']) {
+              const srcCell = fragRow.querySelector(cellSelector);
+              const dstCell = targetRow.querySelector(cellSelector);
+              if (srcCell && dstCell) dstCell.replaceChildren(...Array.from(srcCell.childNodes));
+            }
+          });
+          el.remove();
+          return;
+        }
         const tpl = document.createElement('template');
         // Same-origin server fragment (escaped server-side); template
         // content is inert until moved into the document.
@@ -596,8 +619,16 @@ function initFilters(): void {
     }
     if (t.hasAttribute('data-tree-filter')) {
       const q = t.value.toLowerCase();
+      // An item's own text is its direct link's text (nested entries have
+      // their own links). It stays visible when that matches or when any
+      // descendant item matches, so ancestors of a match remain visible;
+      // only non-matching leaves are hidden.
+      const ownText = (item: HTMLElement): string =>
+        (item.querySelector(':scope > a')?.textContent ?? item.textContent ?? '').toLowerCase();
       document.querySelectorAll<HTMLElement>('.treeitem').forEach((el) => {
-        el.style.display = el.textContent?.toLowerCase().includes(q) ? '' : 'none';
+        const descendantMatches = Array.from(el.querySelectorAll<HTMLElement>('.treeitem'))
+          .some((d) => ownText(d).includes(q));
+        el.style.display = ownText(el).includes(q) || descendantMatches ? '' : 'none';
       });
     }
     if (t.hasAttribute('data-diff-filter')) {

@@ -4,7 +4,7 @@ import { html, raw, icon, encodePath, type Html } from '../html';
 import { escapeRepoId } from '../../git/repo';
 import type { TreeEntry } from '../../git/tree';
 import { timeEl } from '../time';
-import { frag, encodeRef } from './common';
+import { encodeRef } from './common';
 import type { EntryCommit } from '../../git/log';
 
 /** Entry icon name by type. */
@@ -65,13 +65,19 @@ export function fileTable(
         ? `${base}/-/tree/${encodeRef(ref)}/${encodePath(e.path)}`
         : `${base}/-/blob/${encodeRef(ref)}/${encodePath(e.path)}`;
     let lc = html`<span class="muted">—</span>`;
+    let dateCell: Html = lc;
     if (opts.lastCommits) {
       const c = opts.lastCommits.get(e.name);
-      if (c) lc = html`<a href="${base}/-/commit/${c.sha}">${c.subject}</a>`;
+      if (c) {
+        lc = html`<a href="${base}/-/commit/${c.sha}">${c.subject}</a>`;
+        dateCell = timeEl(c.date);
+      }
     } else if (opts.fragUrl) {
       lc = raw(`<span class="muted">…</span>`);
+      dateCell = lc;
     }
-    const badge = e.diskState
+    // "clean on disk" is the default; labelling every row with it is noise.
+    const badge = e.diskState && e.diskState !== 'clean on disk'
       ? html` <a class="badge diskstate"
 href="${base}/-/tree/%3Aworktree/${encodePath(e.path)}">${e.diskState}</a>`
       : '';
@@ -85,22 +91,22 @@ href="${base}/-/tree/%3Aworktree/${encodePath(e.path)}">${e.diskState}</a>`
     const nameCell = e.deleted
       ? html`<s><a href="${href}">${e.name}</a></s>`
       : html`<a href="${href}">${e.name}</a>`;
-    const timeCell = opts.showMtime && e.mtime ? timeEl(Math.floor(e.mtime / 1000)) : lc;
-    rows.push(html`<tr class="tablerow">
+    const timeCell = opts.showMtime && e.mtime ? timeEl(Math.floor(e.mtime / 1000)) : dateCell;
+    rows.push(html`<tr class="tablerow" data-entry="${e.name}">
 <td>${icon(entryIcon(e))}</td>
 <td>${nameCell}${repoBadge}${badge}${subInfo}${linkTarget}</td>
-<td class="lastcommit">${
+<td class="lastcommit" data-lc>${
   opts.showMtime ? html`<span class="muted">${e.state ?? ''}</span>` : lc}</td>
-<td class="lastdate">${timeCell}</td>
+<td class="lastdate" data-date>${timeCell}</td>
 </tr>`);
   }
   const fragRow = opts.fragUrl && !opts.lastCommits && !opts.showMtime
-    ? html`<div class="fragwrap">${frag(opts.fragUrl, 'Load last-commit info')}</div>`
+    ? html`<div class="frag" data-frag="${opts.fragUrl}" data-frag-patch="lastcommits"><a href="${opts.fragUrl}">Load last-commit info</a></div>`
     : '';
   const middleHeader = opts.showMtime ? 'State' : 'Last commit';
   const dateHeader = opts.showMtime ? 'Modified' : 'Date';
   return html`<div class="box filetablewrap"><table class="filetable">
-<thead><tr><th scope="col">Type</th><th scope="col">Name</th>
+<thead><tr><th scope="col"><span class="sr-only">Type</span></th><th scope="col">Name</th>
 <th scope="col">${middleHeader}</th><th scope="col">${dateHeader}</th></tr></thead>
 <tbody>${rows}</tbody></table></div>${fragRow}`;
 }

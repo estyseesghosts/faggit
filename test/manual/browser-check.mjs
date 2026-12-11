@@ -60,9 +60,9 @@ try {
   await recordShot(page, 'screenshot light tree', 'light-tree.png');
 
   // --- Lazy fragment loads with JS on ---
-  await page.evaluate(() => document.querySelector('.fragwrap')?.scrollIntoView());
-  const fragOk = await page.waitForSelector('.fragwrap .tablerow', { timeout: 15000 }).then(() => true).catch(() => false);
-  record('last-commit fragment loaded', fragOk, fragOk ? 'rows appeared in .fragwrap' : 'no rows appeared within timeout');
+  await page.evaluate(() => document.querySelector('.frag')?.scrollIntoView());
+  const fragOk = await page.waitForSelector('.filetable tbody tr[data-entry] td[data-lc] a', { timeout: 15000 }).then(() => true).catch(() => false);
+  record('last-commit fragment loaded', fragOk, fragOk ? 'last-commit cells patched in the file table' : 'no patched cells within timeout');
   await recordShot(page, 'screenshot light tree after fragments', 'light-tree-frag.png');
 
   // --- Syntax highlighting applied in browser ---
