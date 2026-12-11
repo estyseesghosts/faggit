@@ -51,7 +51,54 @@ export function parseForEachRef(text: string): RefInfo[] {
   return out;
 }
 
-/** Lists refs matching a pattern (default all under refs/). */
+/** Memoized listRefs results, validated against HEAD + all current ref tips. */
+interface ListRefsMemoEntry { validation: string; promise: Promise<RefInfo[]>; }
+const listRefsMemo = new Map<string, ListRefsMemoEntry>();
+/** In-flight refsValidation spawns, shared by concurrent listRefs calls. */
+const refsValidationInflight = new Map<string, Promise<string>>();
+const MAX_LIST_REFS_MEMO = 128;
+
+/** FNV hash for refs-validation strings (mirrors fingerprint() in git/repo). */
+function fnvHash(text: string): string {
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h1 = Math.imul(h1 ^ text.charCodeAt(i), 0x01000193) >>> 0; }
+  return h1.toString(16);
+}
+
+/**
+ * Validation hash for memoized ref listings: HEAD content plus every ref's
+ * name and tip (a plain for-each-ref, far cheaper than the full FMT listing
+ * on repos with many refs). Any ref move changes the hash and invalidates
+ * memoized listings, matching the inputs fingerprint() already trusts.
+ */
+async function refsValidation(repo: Repo): Promise<string> {
+  const inflight = refsValidationInflight.get(repo.gitDir);
+  if (inflight) return inflight;
+  const promise = (async (): Promise<string> => {
+    let head = '';
+    try { head = await Bun.file(join(repo.gitDir, 'HEAD')).text(); } catch { head = ''; }
+    try {
+      const r = await runGit(targetOf(repo), ['for-each-ref', '--format=%(refname)%00%(objectname)']);
+      return fnvHash(`${head}\n${r.text}`);
+    } catch {
+      // Validation must never fail a page: an unmatchable hash just bypasses the memo.
+      return fnvHash(`${head}\n!validation-failed:${Date.now()}:${Math.random()}`);
+    }
+  })();
+  refsValidationInflight.set(repo.gitDir, promise);
+  try {
+    return await promise;
+  } finally {
+    if (refsValidationInflight.get(repo.gitDir) === promise) refsValidationInflight.delete(repo.gitDir);
+  }
+}
+
+/**
+ * Lists refs matching a pattern (default all under refs/). Results are
+ * memoized per repo + pattern and reused while refsValidation is unchanged,
+ * so per-request ref listings (ref selectors, ref-path resolution) do not
+ * respawn the heavyweight formatted for-each-ref on every page.
+ */
 export async function listRefs(repo: Repo, pattern?: string): Promise<RefInfo[]> {
   const args = ['for-each-ref', `--format=${FMT}`];
   if (pattern) {
@@ -61,9 +108,25 @@ export async function listRefs(repo: Repo, pattern?: string): Promise<RefInfo[]>
       return [];
     }
   }
-  const r = await runGit(targetOf(repo), args);
-  if (!r.ok) return [];
-  return parseForEachRef(r.text);
+  const key = `${repo.gitDir}\0${pattern ?? ''}`;
+  const validation = await refsValidation(repo);
+  const hit = listRefsMemo.get(key);
+  if (hit && hit.validation === validation) return hit.promise;
+  const promise = (async (): Promise<RefInfo[]> => {
+    const r = await runGit(targetOf(repo), args);
+    if (!r.ok) return [];
+    return parseForEachRef(r.text);
+  })().catch((): RefInfo[] => {
+    listRefsMemo.delete(key);
+    return [];
+  });
+  listRefsMemo.set(key, { validation, promise });
+  while (listRefsMemo.size > MAX_LIST_REFS_MEMO) {
+    const oldest = listRefsMemo.keys().next().value;
+    if (oldest === undefined) break;
+    listRefsMemo.delete(oldest);
+  }
+  return promise;
 }
 
 /** Local branches. */
@@ -102,7 +165,15 @@ export async function verifyObject(repo: Repo, rev: string): Promise<string | nu
 }
 
 /** HEAD state: branch name or detached sha, unborn flag. */
-export async function headInfo(repo: Repo): Promise<{ branch: string | null; sha: string | null; detached: boolean; unborn: boolean }> {
+export interface HeadState {
+  branch: string | null;
+  sha: string | null;
+  detached: boolean;
+  unborn: boolean;
+}
+
+/** HEAD state for a repo (one rev-parse spawn when HEAD is symbolic). */
+export async function headInfo(repo: Repo): Promise<HeadState> {
   let head = '';
   try { head = await Bun.file(join(repo.gitDir, 'HEAD')).text(); } catch { head = ''; }
   head = head.trim();

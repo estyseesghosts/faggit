@@ -6,11 +6,12 @@ import { pathBar, copyButton, refSelector, breadcrumbs, banner, avatar, language
 import { fileTable, sortEntries, type FileRow } from '../components/filetable';
 import { codeView } from '../components/codeview';
 import { blameView } from '../components/blameview';
-import { listTree, listWorktreeTree } from '../../git/tree';
-import { headInfo, verifyCommit, aheadBehind, listRefs } from '../../git/refs';
-import { getCommit, countCommits, lastCommitTouching } from '../../git/log';
+import { listTree, listWorktreeTree, listAllFiles } from '../../git/tree';
+import { headInfo, verifyCommit, aheadBehind, listRefs, type HeadState } from '../../git/refs';
+import { getCommit, countCommits, lastCommitTouching, type CommitInfo } from '../../git/log';
 import { readBlobAt, readBlobByOid, blobOidAt, isBinary, parseLfsPointer, lfsObjectPath, decodeText, objectLocation } from '../../git/blob';
-import { repoDescription, repoTopicsLicense, countObjects } from '../../git/meta';
+import { repoMetadata, countObjects, type RepoMetadata } from '../../git/meta';
+import { approxBytes } from '../../cache';
 import { contributors, computeLanguages } from '../../git/stats';
 import { webUrls } from '../../git/remotes';
 import { getStatus, statusForPath } from '../../git/status';
@@ -85,12 +86,56 @@ function treeSidebar(repo: Repo, ref: string, currentPath: string): ReturnType<t
 </aside>`;
 }
 
-/** Latest commit bar. */
-async function latestCommitBar(repo: Repo, ref: string, path: string): Promise<ReturnType<typeof html>> {
-  const base = `/${escapeRepoId(repo.id)}`;
+/** True for CommitInfo-shaped cache values. */
+function isCommitInfo(value: unknown): value is CommitInfo {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const o = value as Record<string, unknown>;
+  return typeof o['sha'] === 'string' && /^[0-9a-f]{40,64}$/.test(o['sha'])
+    && typeof o['subject'] === 'string' && typeof o['authorName'] === 'string'
+    && typeof o['authorEmail'] === 'string' && typeof o['committerDate'] === 'number' && Number.isFinite(o['committerDate']);
+}
+
+/** True for finite-number cache values (counts, byte totals). */
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Latest commit for the bar, cached by commit sha (a sha's history is
+ * immutable, so a ref move cannot stale the entry). `ref` is only used on a
+ * cache miss, where the same git call as before runs.
+ */
+async function cachedLatestCommit(
+  state: AppState, repo: Repo, ref: string, path: string, sha: string,
+): Promise<CommitInfo | null> {
+  const key = path ? `lastcommit:${repo.id}:${sha}:${path}` : `commit:${repo.id}:${sha}`;
+  const hit = state.cache.getValidated(key, isCommitInfo);
+  if (hit) return hit;
   const c = path ? await lastCommitTouching(repo, ref, path) : await getCommit(repo, ref);
+  if (c) state.cache.set(key, c, approxBytes(c));
+  return c;
+}
+
+/** Total commit count for the bar, cached by commit sha. */
+async function cachedCommitCount(state: AppState, repo: Repo, ref: string, sha: string): Promise<number> {
+  const key = `commitcount:${repo.id}:${sha}`;
+  const hit = state.cache.getValidated(key, isFiniteNumber);
+  if (hit !== undefined) return hit;
+  const n = await countCommits(repo, ref);
+  state.cache.set(key, n, 16);
+  return n;
+}
+
+/** Latest commit bar. */
+async function latestCommitBar(
+  state: AppState, repo: Repo, ref: string, path: string, sha: string | null,
+): Promise<ReturnType<typeof html>> {
+  const base = `/${escapeRepoId(repo.id)}`;
+  const c = sha
+    ? await cachedLatestCommit(state, repo, ref, path, sha)
+    : (path ? await lastCommitTouching(repo, ref, path) : await getCommit(repo, ref));
   if (!c) return html``;
-  const total = await countCommits(repo, ref);
+  const total = sha ? await cachedCommitCount(state, repo, ref, sha) : await countCommits(repo, ref);
   return html`<div class="latestcommit panelead">
 ${avatar(c.authorEmail, c.authorName, 24)}
 <div class="lcmeta">
@@ -103,16 +148,23 @@ ${avatar(c.authorEmail, c.authorName, 24)}
 </div>`;
 }
 
-/** README panel tabs. */
-async function readmePanel(repo: Repo, ref: string, dirPath: string, isWorktree: boolean): Promise<ReturnType<typeof html>> {
+/** README panel tabs. `entries` are the caller's already-loaded rows for this dir. */
+async function readmePanel(
+  repo: Repo, ref: string, dirPath: string, isWorktree: boolean, entries: FileRow[],
+): Promise<ReturnType<typeof html>> {
   const base = `/${escapeRepoId(repo.id)}`;
   const names = ['README', 'LICENSE', 'LICENCE', 'COPYING', 'CONTRIBUTING', 'CODE_OF_CONDUCT', 'SECURITY', 'CHANGELOG'];
-  // Find present files at this dir (committed tree or worktree listing handled by caller entries).
-  let present: string[] = [];
-  let getBytes: (p: string) => Promise<Uint8Array | null> = async (p) => readBlobAt(repo, ref, p);
+  // Present files come from the caller's listing; committed bytes are read by
+  // the entry's blob oid (no per-file rev-parse) with a readBlobAt fallback.
+  // Worktree rows may include ignored files (?ignored=1); the panel never
+  // showed those, so keep excluding them there.
+  const present = entries.filter((e) => e.type === 'file' && (!isWorktree || e.state !== 'ignored')).map((e) => e.name);
+  const committedOidByPath = new Map(entries.map((e) => [e.path, e.oid]));
+  let getBytes: (p: string) => Promise<Uint8Array | null> = async (p) => {
+    const oid = committedOidByPath.get(p);
+    return oid ? readBlobByOid(repo, oid) : readBlobAt(repo, ref, p);
+  };
   if (isWorktree) {
-    const entries = await listWorktreeTree(repo, dirPath, false);
-    present = entries.filter((e) => e.type === 'file').map((e) => e.name);
     getBytes = async (p) => {
       if (!repo.worktreePath) return null;
       // Listing-derived names can still traverse symlinks; validate
@@ -121,9 +173,6 @@ async function readmePanel(repo: Repo, ref: string, dirPath: string, isWorktree:
       if (!chk.ok) return null;
       try { const b = await readWorktreeFile(chk.absPath, README_WORKTREE_MAX_BYTES); return b ? b.bytes : null; } catch { return null; }
     };
-  } else {
-    const entries = await listTree(repo, ref, dirPath);
-    present = entries.filter((e) => e.type === 'file').map((e) => e.name);
   }
   const found = names.map((n) => present.find((p) => p.toUpperCase() === n || p.toUpperCase().startsWith(`${n}.`))).filter((x): x is string => Boolean(x));
   if (found.length === 0) return html``;
@@ -153,9 +202,14 @@ async function readmePanel(repo: Repo, ref: string, dirPath: string, isWorktree:
 
 /** Resolved sha for a tree page (worktree uses HEAD). */
 async function resolveTreeSha(
-  repo: Repo, ref: string, isWorktree: boolean, headSha: string | null,
+  repo: Repo, ref: string, isWorktree: boolean, head: HeadState,
 ): Promise<string | null> {
-  if (isWorktree) return headSha;
+  if (isWorktree) return head.sha;
+  // These resolve to HEAD's sha without a rev-parse spawn: HEAD verifies to
+  // exactly head.sha, and a full sha equal to HEAD's verifies to itself.
+  // (The branch name is NOT shortcut: git resolves a name that exists as
+  // both a tag and a branch to the tag first.)
+  if (head.sha && (ref === 'HEAD' || ref === head.sha)) return head.sha;
   if (ref && /^[0-9a-f]{4,64}$/.test(ref)) return verifyCommit(repo, ref).then((x) => x ?? ref);
   return verifyCommit(repo, ref);
 }
@@ -182,6 +236,7 @@ function treeBanners(
 async function loadTreeRows(
   state: AppState, repo: Repo, ref: string, dirPath: string, sha: string | null,
   isWorktree: boolean, includeIgnored: boolean, statusEntries: Awaited<ReturnType<typeof getStatus>>,
+  head: HeadState,
 ): Promise<FileRow[] | null> {
   if (repo.isBare) {
     if (!sha && !ref) return null;
@@ -199,11 +254,12 @@ async function loadTreeRows(
     return sortEntries(rows);
   }
   const entries = await listTree(repo, ref, dirPath);
-  const rows: FileRow[] = [];
-  for (const e of entries) {
-    const badge = await diskBadgeFor(repo, sha, e.path, e.type === 'file' ? e.oid : null, e.type === 'dir', statusEntries);
-    rows.push({ ...e, diskState: badge ?? undefined });
-  }
+  // Badges share the page's precomputed head/status; resolve them
+  // concurrently (Promise.all preserves entry order).
+  const rows = await Promise.all(entries.map(async (e): Promise<FileRow> => {
+    const badge = await diskBadgeFor(repo, sha, e.path, e.type === 'file' ? e.oid : null, e.type === 'dir', statusEntries, head);
+    return { ...e, diskState: badge ?? undefined };
+  }));
   return sortEntries(rows);
 }
 
@@ -263,10 +319,11 @@ ${remotes.map((r) => html`<div>${r.name} <code>${r.redactedFetch}</code> ${copyB
 /** PathBar items for the tree page. */
 async function treePathItems(
   repo: Repo, dirPath: string, sha: string | null, statusEntries: Awaited<ReturnType<typeof getStatus>>,
+  head: HeadState,
 ): Promise<ReturnType<typeof repoPathItems>> {
   const basePath = repo.isBare ? repo.gitDir : join(repo.worktreePath ?? '', dirPath);
   const diskBadge = !repo.isBare && sha
-    ? await diskBadgeFor(repo, sha, dirPath || '', null, true, statusEntries)
+    ? await diskBadgeFor(repo, sha, dirPath || '', null, true, statusEntries, head)
     : null;
   return repoPathItems(repo, {
     head: repo.isBare
@@ -287,11 +344,11 @@ export async function treePage(
   const head = await headInfo(repo);
   const rd = await refData(state, repo, isWorktree ? (head.branch ?? null) : ref);
   const def = rd.def;
-  const sha = await resolveTreeSha(repo, ref, isWorktree, head.sha);
+  const sha = await resolveTreeSha(repo, ref, isWorktree, head);
   const statusEntries = (!repo.isBare && repo.worktreePath) ? await getStatus(repo) : [];
   const banners = treeBanners(repo, base, isWorktree, head, rd.flags, statusEntries.length);
   const includeIgnored = params.get('ignored') === '1';
-  const loadedRows = await loadTreeRows(state, repo, ref, dirPath, sha, isWorktree, includeIgnored, statusEntries);
+  const loadedRows = await loadTreeRows(state, repo, ref, dirPath, sha, isWorktree, includeIgnored, statusEntries, head);
   if (loadedRows === null) return repoLayout(state, repo, repo.id, 'code', html`<div class="box muted">Bare repository — no ref selected.</div>`);
   const rows = loadedRows;
   await annotateSymlinkTargets(repo, rows, isWorktree);
@@ -301,14 +358,14 @@ export async function treePage(
   await annotateWorktreeMtimes(repo, rows, isWorktree);
   const table = fileTable(repo, ref, dirPath, rows, { fragUrl: isWorktree ? undefined : fragUrl, showMtime: isWorktree });
   const crumbs = breadcrumbs(repo.id, 'tree', ref, dirPath);
-  const latest = (!isWorktree && !head.unborn) ? await latestCommitBar(repo, ref, dirPath) : html``;
+  const latest = (!isWorktree && !head.unborn) ? await latestCommitBar(state, repo, ref, dirPath, sha) : html``;
   const sidebar = treeSidebar(repo, ref, dirPath);
   const isRoot = !dirPath;
-  const readme = (!repo.isBare && (isRoot || dirPath)) ? await readmePanel(repo, isWorktree ? (head.branch ?? def ?? 'HEAD') : ref, dirPath, isWorktree) : html``;
+  const readme = (!repo.isBare && (isRoot || dirPath)) ? await readmePanel(repo, isWorktree ? (head.branch ?? def ?? 'HEAD') : ref, dirPath, isWorktree, rows) : html``;
   // Consistent inspector on every tree page: full at the root, compact in subdirectories.
-  const aboutSidebar = await aboutSidebarHtml(state, repo, ref, sha, isRoot);
+  const aboutSidebar = await aboutSidebarHtml(state, repo, ref, sha, isRoot, head, statusEntries);
   const refBar = await treeRefBar(repo, ref, isWorktree, rd, includeIgnored);
-  const pathItems = await treePathItems(repo, dirPath, sha, statusEntries);
+  const pathItems = await treePathItems(repo, dirPath, sha, statusEntries, head);
   const nestedNote: ReturnType<typeof html> = isWorktree && rows.some((r) => r.isNestedRepo) ? banner('info', html`Entries marked <span class="badge kind">repo</span> are nested repositories — open them as their own repo.`) : html``;
   const bodyInner = html`
 <div class="pagehead">${crumbs}</div>
@@ -328,28 +385,61 @@ ${isRoot ? aboutSidebar : ''}
   return repoLayout(state, repo, `${repo.id}`, 'code', bodyInner, { pathItems });
 }
 
+/** True for RepoMetadata-shaped cache values. */
+function isRepoMetadata(value: unknown): value is RepoMetadata {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const o = value as Record<string, unknown>;
+  const topics = o['topics'];
+  return typeof o['description'] === 'string' && typeof o['homepage'] === 'string'
+    && Array.isArray(topics) && topics.every((t) => typeof t === 'string')
+    && (o['license'] === null || typeof o['license'] === 'string');
+}
+
+/** About-section metadata cached by the commit sha it was read at. */
+async function cachedRepoMetadata(state: AppState, repo: Repo, ref: string, sha: string | null): Promise<RepoMetadata> {
+  if (!sha) return repoMetadata(repo, ref);
+  const key = `repometa:${repo.id}:${sha}`;
+  const hit = state.cache.getValidated(key, isRepoMetadata);
+  if (hit) return hit;
+  const meta = await repoMetadata(repo, ref);
+  state.cache.set(key, meta, approxBytes(meta));
+  return meta;
+}
+
+/** Tracked-file bytes at a sha (recursive ls-tree sum), cached by sha. */
+async function cachedTrackedBytes(state: AppState, repo: Repo, sha: string): Promise<number> {
+  const key = `trackedbytes:${repo.id}:${sha}`;
+  const hit = state.cache.getValidated(key, isFiniteNumber);
+  if (hit !== undefined) return hit;
+  const all = await listAllFiles(repo, sha);
+  const n = all.reduce((a, f) => a + Math.max(0, f.size), 0);
+  state.cache.set(key, n, 16);
+  return n;
+}
+
 /** Repository inspector pane. Full at the tree root; compact (no size/contributor/language scans) in subdirectories. */
-async function aboutSidebarHtml(state: AppState, repo: Repo, ref: string, sha: string | null, full = true): Promise<ReturnType<typeof html>> {
+async function aboutSidebarHtml(
+  state: AppState, repo: Repo, ref: string, sha: string | null, full: boolean,
+  head: HeadState, statusEntries: Awaited<ReturnType<typeof getStatus>>,
+): Promise<ReturnType<typeof html>> {
   const base = `/${escapeRepoId(repo.id)}`;
-  const head = await headInfo(repo);
   const rd = await refData(state, repo, head.branch ?? ref);
   const flags = rd.flags;
   const effRef = head.branch ?? ref;
-  const desc = effRef ? await repoDescription(repo, effRef) : '';
-  const tl = effRef ? await repoTopicsLicense(repo, effRef) : { topics: [], license: null, homepage: '' };
+  // Metadata is read at effRef; cache it under that ref's commit sha. A
+  // branch name that is also a tag resolves to the tag in git, so skip the
+  // cache then (head.sha would key the tag's content by the branch tip).
+  let metaSha: string | null = sha;
+  if (head.branch) metaSha = rd.tags.some((t) => t.short === head.branch) ? null : head.sha;
+  const tl = effRef ? await cachedRepoMetadata(state, repo, effRef, metaSha) : { description: '', topics: [], license: null, homepage: '' };
+  const desc = tl.description;
   const remotes = rd.remotes;
-  const statusEntries = repo.isBare ? [] : await getStatus(repo);
   const staged = statusEntries.filter((s) => s.x !== '.' && s.x !== '?' && s.x !== '!').length;
   const modified = statusEntries.filter((s) => s.y !== '.' && s.kind === 'tracked').length;
   const untracked = statusEntries.filter((s) => s.kind === 'untracked').length;
   const conflicted = statusEntries.filter((s) => s.kind === 'conflicted').length;
   const co = await countObjects(repo);
-  let trackedBytes = 0;
-  if (sha && full) {
-    const { listAllFiles } = await import('../../git/tree');
-    const all = await listAllFiles(repo, sha);
-    trackedBytes = all.reduce((a, f) => a + Math.max(0, f.size), 0);
-  }
+  const trackedBytes = full && sha ? await cachedTrackedBytes(state, repo, sha) : 0;
   const contrib = full && sha ? await contributors(repo, sha).catch(() => []) : [];
   const langs = full && effRef && sha ? await computeLanguages(repo, sha).catch(() => ({ bar: [], below: [], totalBytes: 0, belowBytes: 0 })) : { bar: [], below: [], totalBytes: 0, belowBytes: 0 };
   const upstream = head.branch ? rd.branches.find((b) => b.short === head.branch)?.upstream : undefined;
@@ -495,19 +585,34 @@ async function loadCommittedBlob(
   return { bytes, truncated, lfs, lfsPresent, worktreeSymlinkTarget: '' };
 }
 
+/** Number of distinct contributors to a file at a sha, cached by sha + path. */
+async function cachedFileContributors(
+  state: AppState, repo: Repo, ref: string, relPath: string, sha: string,
+): Promise<number> {
+  const key = `filecontributors:${repo.id}:${sha}:${relPath}`;
+  const hit = state.cache.getValidated(key, isFiniteNumber);
+  if (hit !== undefined) return hit;
+  const n = await countFileContributors(repo, ref, relPath);
+  state.cache.set(key, n, 16);
+  return n;
+}
+
 /** Object/disk/last-commit metadata for a blob. */
 async function loadBlobMeta(
-  repo: Repo, ref: string, relPath: string, sha: string | null, isWorktree: boolean,
+  state: AppState, repo: Repo, ref: string, relPath: string, sha: string | null, isWorktree: boolean, head: HeadState,
 ): Promise<BlobMeta> {
   const blobOid = isWorktree ? null : await blobOidAt(repo, ref, relPath);
   const objLoc = blobOid ? await objectLocation(repo, blobOid) : null;
-  const diskBadge = !isWorktree && sha && !repo.isBare && repo.worktreePath
-    ? await diskBadgeFor(repo, sha, relPath, blobOid, false)
-    : null;
+  // One status fetch serves both the disk badge and the worktree state.
   const statusEntries = (!repo.isBare && repo.worktreePath) ? await getStatus(repo) : [];
+  const diskBadge = !isWorktree && sha && !repo.isBare && repo.worktreePath
+    ? await diskBadgeFor(repo, sha, relPath, blobOid, false, statusEntries, head)
+    : null;
   const wtState = isWorktree ? (statusForPath(statusEntries, relPath) ?? 'clean') : null;
-  const last = !isWorktree ? await lastCommitTouching(repo, ref, relPath).catch(() => null) : null;
-  const fileContribCount = !isWorktree && sha ? await countFileContributors(repo, ref, relPath) : 0;
+  const last = !isWorktree
+    ? (sha ? await cachedLatestCommit(state, repo, ref, relPath, sha).catch(() => null) : await lastCommitTouching(repo, ref, relPath).catch(() => null))
+    : null;
+  const fileContribCount = !isWorktree && sha ? await cachedFileContributors(state, repo, ref, relPath, sha) : 0;
   return { blobOid, objLoc, diskBadge, wtState, last, fileContribCount };
 }
 
@@ -674,7 +779,7 @@ export async function blobPage(
   const decoded = binary ? { text: '', note: '' } : decodeText(bytes);
   const text = decoded.text;
   const lineCount = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
-  const meta = await loadBlobMeta(repo, ref, relPath, sha, isWorktree);
+  const meta = await loadBlobMeta(state, repo, ref, relPath, sha, isWorktree, head);
   const hljs = hljsLang(langForFile(relPath, text));
   const viewParam = params.get('view') ?? (MD_EXT.has(ext) ? 'preview' : 'code');
   const { previewHtml, hasPreview } = blobPreview(base, ref, relPath, ext, text, binary, content);

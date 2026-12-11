@@ -231,22 +231,66 @@ export function readmeBlurb(md: string): string {
   return '';
 }
 
-/** Repo description for a ref. */
-export async function repoDescription(repo: Repo, ref: string | null): Promise<string> {
-  let desc = '';
+/** Description from the repo's `description` file ('' when unset/default). */
+async function repoDescriptionFile(repo: Repo): Promise<string> {
   try {
-    const p = join(repo.commonDir, 'description');
-    desc = (await readFile(p, 'utf8')).trim();
-  } catch { desc = ''; }
-  if (desc && !desc.startsWith('Unnamed repository')) return desc;
-  if (ref) {
-    const man = await manifestInfo(repo, ref);
-    if (man.description) return man.description;
+    const desc = (await readFile(join(repo.commonDir, 'description'), 'utf8')).trim();
+    return desc && !desc.startsWith('Unnamed repository') ? desc : '';
+  } catch { return ''; }
+}
+
+/** License SPDX detected from a root license file at ref, or null. */
+async function licenseFromRootFiles(repo: Repo, ref: string): Promise<string | null> {
+  const entries = await listTree(repo, ref, '');
+  for (const e of entries) {
+    const u = e.name.toUpperCase();
+    if (/^(LICENSE|LICENCE|COPYING)(\.|$)/.test(u)) {
+      const text = await readHeadText(repo, ref, e.path);
+      return text ? (detectLicenseText(text) ?? 'Other') : null;
+    }
+  }
+  return null;
+}
+
+/** Description/topics/license/homepage for a repo at ref, sharing one manifest read. */
+export interface RepoMetadata {
+  description: string;
+  topics: string[];
+  license: string | null;
+  homepage: string;
+}
+
+/**
+ * All About-section metadata for a repo at ref in a single pass: the manifest
+ * files are read once instead of once per field (repoDescription and
+ * repoTopicsLicense each read them independently).
+ */
+export async function repoMetadata(repo: Repo, ref: string | null): Promise<RepoMetadata> {
+  const fileDesc = await repoDescriptionFile(repo);
+  if (!ref) return { description: fileDesc, topics: [], license: null, homepage: '' };
+  const man = await manifestInfo(repo, ref);
+  let description = fileDesc || man.description;
+  if (!description) {
     const readme = await findReadme(repo, ref);
     if (readme) {
       const text = await readHeadText(repo, ref, readme);
-      if (text) return readmeBlurb(text);
+      if (text) description = readmeBlurb(text);
     }
+  }
+  const license = man.license ?? (await licenseFromRootFiles(repo, ref));
+  return { description, topics: man.topics, license, homepage: man.homepage };
+}
+
+/** Repo description for a ref. */
+export async function repoDescription(repo: Repo, ref: string | null): Promise<string> {
+  const fileDesc = await repoDescriptionFile(repo);
+  if (fileDesc || !ref) return fileDesc;
+  const man = await manifestInfo(repo, ref);
+  if (man.description) return man.description;
+  const readme = await findReadme(repo, ref);
+  if (readme) {
+    const text = await readHeadText(repo, ref, readme);
+    if (text) return readmeBlurb(text);
   }
   return '';
 }
@@ -255,18 +299,7 @@ export async function repoDescription(repo: Repo, ref: string | null): Promise<s
 export async function repoTopicsLicense(repo: Repo, ref: string | null): Promise<{ topics: string[]; license: string | null; homepage: string }> {
   if (!ref) return { topics: [], license: null, homepage: '' };
   const man = await manifestInfo(repo, ref);
-  let license = man.license;
-  if (!license) {
-    const entries = await listTree(repo, ref, '');
-    for (const e of entries) {
-      const u = e.name.toUpperCase();
-      if (/^(LICENSE|LICENCE|COPYING)(\.|$)/.test(u)) {
-        const text = await readHeadText(repo, ref, e.path);
-        if (text) license = detectLicenseText(text) ?? 'Other';
-        break;
-      }
-    }
-  }
+  const license = man.license ?? (await licenseFromRootFiles(repo, ref));
   return { topics: man.topics, license, homepage: man.homepage };
 }
 

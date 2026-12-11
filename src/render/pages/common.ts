@@ -6,7 +6,7 @@ import {
   repoHeader, repoTabs, pathBar, banner,
   type PathItem, type TabCounts,
 } from '../components/common';
-import { listBranches, listTags, headInfo, defaultBranch } from '../../git/refs';
+import { listBranches, listTags, headInfo, defaultBranch, type HeadState } from '../../git/refs';
 import { listStashes, worktreeList } from '../../git/local';
 import { getRemotes, type RemoteInfo } from '../../git/remotes';
 import { repoFlags, type RepoFlags } from '../../git/meta';
@@ -175,14 +175,19 @@ export function defaultPathItems(repo: Repo): PathItem[] {
   return repoPathItems(repo, { includeCommonDir: true });
 }
 
-/** Disk badge for a committed path (vs HEAD status or hash compare). */
+/**
+ * Disk badge for a committed path (vs HEAD status or hash compare). Pass the
+ * page's precomputed `head` (and `statusEntries`) when available: headInfo
+ * spawns a git process, so per-entry callers must thread it through instead
+ * of resolving HEAD once per row.
+ */
 export async function diskBadgeFor(
   repo: Repo, sha: string | null, relPath: string, blobOid: string | null, isDir: boolean,
-  statusEntries?: StatusEntry[],
+  statusEntries?: StatusEntry[], head?: HeadState,
 ): Promise<string | null> {
   if (repo.isBare || !repo.worktreePath) return null;
-  const head = await headInfo(repo);
-  const sameAsHead = sha !== null && head.sha !== null && sha === head.sha;
+  const headState = head ?? (await headInfo(repo));
+  const sameAsHead = sha !== null && headState.sha !== null && sha === headState.sha;
   if (sameAsHead) {
     const entries = statusEntries ?? (await getStatus(repo));
     const st = statusForPath(entries, relPath);
