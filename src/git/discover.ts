@@ -1,7 +1,7 @@
 /** Filesystem discovery, classification and grouping. */
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
-import type { AppState, Repo, RepoKind } from '../context';
+import type { AppState, JjInfo, Repo, RepoKind } from '../context';
 import { matchesIgnore } from '../config';
 import { runGit } from './exec';
 import { pathExists } from './repo';
@@ -13,6 +13,7 @@ interface Candidate {
   gitDir: string;
   commonDir: string;
   isBare: boolean;
+  jj?: JjInfo;
 }
 
 async function readTextSafe(p: string): Promise<string> {
@@ -70,8 +71,72 @@ async function gitmodulesPaths(dir: string): Promise<Set<string>> {
   return out;
 }
 
+/**
+ * Resolves a `.jj` directory into a jj repo candidate, or null when the jj
+ * store is missing/not git-backed (callers then fall back to `.git`).
+ * `.jj/repo` is a directory for the main workspace and a file naming the
+ * main workspace's repo dir (relative to `.jj`) for secondary workspaces.
+ */
+async function classifyJjChild(dir: string, dotJj: string): Promise<Candidate | null> {
+  try {
+    const repoPath = join(dotJj, 'repo');
+    let repoDir = '';
+    try {
+      const st = await stat(repoPath);
+      if (st.isDirectory()) {
+        repoDir = repoPath;
+      } else if (st.isFile()) {
+        const content = (await readTextSafe(repoPath)).trim();
+        if (!content) return null;
+        repoDir = resolve(dotJj, content);
+      } else {
+        return null;
+      }
+    } catch { return null; }
+    const storeDir = join(repoDir, 'store');
+    const type = (await readTextSafe(join(storeDir, 'type'))).trim();
+    if (type !== 'git') return null;
+    const gitTarget = (await readTextSafe(join(storeDir, 'git_target'))).trim();
+    let storeGitDir = '';
+    if (gitTarget) {
+      storeGitDir = resolve(storeDir, gitTarget);
+    } else {
+      const fallback = join(storeDir, 'git');
+      if (!(await pathExists(fallback))) return null;
+      storeGitDir = fallback;
+    }
+    const dotGitPath = resolve(dir, '.git');
+    let colocated = storeGitDir === dotGitPath;
+    if (!colocated) {
+      try { colocated = (await realpath(storeGitDir)) === (await realpath(dotGitPath)); } catch { colocated = false; }
+    }
+    let gitDir = storeGitDir;
+    let commonDir = storeGitDir;
+    if (await pathExists(dotGitPath)) {
+      // Colocated main (`.git` dir) or secondary workspace (`.git` file):
+      // reuse the usual resolution against that git dir.
+      const dirs = await resolveDirs(dir, false);
+      gitDir = dirs.gitDir;
+      commonDir = dirs.commonDir;
+    } else {
+      // Non-colocated: the backing git dir is the store git dir itself;
+      // resolve its common dir from a `commondir` file when present.
+      const commonText = (await readTextSafe(join(storeGitDir, 'commondir'))).trim();
+      commonDir = commonText ? resolve(storeGitDir, commonText) : storeGitDir;
+    }
+    const jj: JjInfo = { root: dir, repoDir, storeGitDir, colocated };
+    return { dir, kind: 'normal', worktreePath: dir, gitDir, commonDir, isBare: false, jj };
+  } catch { return null; }
+}
+
 /** Classifies one directory as a repo candidate, or null when it is not one. */
 async function classifyChild(childReal: string): Promise<Candidate | null> {
+  const dotJj = join(childReal, '.jj');
+  if (await pathExists(dotJj)) {
+    const jjCandidate = await classifyJjChild(childReal, dotJj);
+    if (jjCandidate) return jjCandidate;
+    // Not a git-backed jj repo: fall through to the `.git` checks below.
+  }
   const dotGit = join(childReal, '.git');
   if (await pathExists(dotGit)) {
     try {
@@ -122,7 +187,7 @@ async function collectCandidates(state: AppState): Promise<Candidate[]> {
     // The current dir itself is classified by its parent's enumeration;
     // root itself is handled after the loop.
     for (const ent of entries) {
-      if (ent.name === '.git') continue;
+      if (ent.name === '.git' || ent.name === '.jj') continue;
       const child = join(dir, ent.name);
       const rel = relative(root, child);
       if (matchesIgnore(ent.name, rel.split(sep).join('/'), state.config.ignore)) continue;
@@ -147,9 +212,13 @@ async function collectCandidates(state: AppState): Promise<Candidate[]> {
   }
   // Root itself being a repo / bare root (not already found via children).
   const rootDot = join(rootReal, '.git');
+  const rootDotJj = join(rootReal, '.jj');
   const foundRoot = candidates.some((c) => c.worktreePath === rootReal || c.gitDir === rootReal);
   if (!foundRoot) {
-    if (await pathExists(rootDot)) {
+    const rootJj = (await pathExists(rootDotJj)) ? await classifyJjChild(rootReal, rootDotJj) : null;
+    if (rootJj) {
+      candidates.push(rootJj);
+    } else if (await pathExists(rootDot)) {
       const dirs = await resolveDirs(rootReal, false);
       candidates.push({ dir: rootReal, kind: 'normal', worktreePath: rootReal, gitDir: dirs.gitDir, commonDir: dirs.commonDir, isBare: false });
     } else if (await looksBare(rootReal)) {
@@ -174,6 +243,7 @@ function candidatesToRepos(root: string, candidates: Candidate[]): { repos: Repo
       commonDir: c.commonDir, isBare: c.isBare, parentId: null, relation: null,
       children: [], hasDashSegment: id.split('/').includes('-'),
     };
+    if (c.jj) repo.jj = c.jj;
     repos.push(repo);
     if (c.worktreePath) byWorktree.set(c.worktreePath, repo);
   }
@@ -197,6 +267,9 @@ async function linkRepoRelations(repos: Repo[]): Promise<Map<string, Repo[]>> {
   };
   for (const repo of repos) {
     if (!repo.worktreePath || repo.kind === 'submodule') continue;
+    // jj repos keep kind 'normal'; secondary workspaces are grouped by
+    // repoDir in applyGrouping, not reclassified as git submodules.
+    if (repo.jj) continue;
     // Find enclosing repo whose .gitmodules lists this relative path.
     for (const other of repos) {
       if (other === repo || !other.worktreePath) continue;
@@ -217,23 +290,54 @@ async function linkRepoRelations(repos: Repo[]): Promise<Map<string, Repo[]>> {
     if (!main) continue;
     for (const r of list) {
       if (r === main || r.kind === 'submodule') continue;
+      // jj secondary workspaces keep kind 'normal' (relation 'workspace').
+      if (r.jj) continue;
       if (r.gitDir !== r.commonDir) r.kind = 'worktree';
     }
   }
   return byCommon;
 }
 
-/** Grouping: parent = nearest enclosing repo, or submodule superproject, or worktree main. */
+/** True for the main jj workspace (its own `.jj/repo` is the repo dir). */
+function isJjMainWorkspace(repo: Repo): boolean {
+  return Boolean(repo.jj && join(repo.jj.root, '.jj', 'repo') === repo.jj.repoDir);
+}
+
+/**
+ * Grouping: parent = jj main workspace (for secondary workspaces), or
+ * nearest enclosing repo, or submodule superproject, or worktree main.
+ */
 function applyGrouping(repos: Repo[], byCommon: Map<string, Repo[]>): void {
   const mainByCommon = new Map<string, Repo>();
   for (const list of byCommon.values()) {
-    const main = list.find((r) => r.gitDir === r.commonDir && !r.isBare);
+    const main = list.find(isJjMainWorkspace) ?? list.find((r) => r.gitDir === r.commonDir && !r.isBare);
     if (main) mainByCommon.set(list[0].commonDir, main);
+  }
+  // jj workspaces sharing a repoDir belong together under the main one.
+  const jjGroups = new Map<string, Repo[]>();
+  for (const repo of repos) {
+    if (!repo.jj) continue;
+    const list = jjGroups.get(repo.jj.repoDir) ?? [];
+    list.push(repo);
+    jjGroups.set(repo.jj.repoDir, list);
+  }
+  const jjParentById = new Map<string, Repo>();
+  for (const list of jjGroups.values()) {
+    if (list.length < 2) continue;
+    const main = list.find(isJjMainWorkspace) ?? list[0];
+    if (!main) continue;
+    for (const repo of list) {
+      if (repo !== main) jjParentById.set(repo.id, main);
+    }
   }
   for (const repo of repos) {
     let parent: Repo | null = null;
     let relation: Repo['relation'] = null;
-    if (repo.kind === 'worktree') {
+    const jjParent = repo.jj ? jjParentById.get(repo.id) : undefined;
+    if (jjParent && jjParent !== repo) {
+      parent = jjParent;
+      relation = 'workspace';
+    } else if (repo.kind === 'worktree') {
       const main = mainByCommon.get(repo.commonDir);
       if (main && main !== repo) { parent = main; relation = 'worktree'; }
     }

@@ -15,6 +15,15 @@ const bodies: string[] = [];
 /** Fixture symlink target contents; must never be served through the app. */
 const OUTSIDE_SECRET = 'OUTSIDE-SECRET-CONTENTS-12345';
 
+/** Fixtures only contain jj repos when jj was installed at build time. */
+const HAS_JJ = ((): boolean => {
+  try {
+    return Bun.spawnSync(['jj', '--version']).exitCode === 0;
+  } catch {
+    return false;
+  }
+})();
+
 async function waitForServer(): Promise<void> {
   const spawned = proc;
   if (!spawned || !(spawned.stdout instanceof ReadableStream)) {
@@ -315,7 +324,7 @@ describe('security', () => {
 });
 
 describe('static guarantees', () => {
-  test('Bun.spawn only in exec.ts; fs writes only in cache.ts', () => {
+  test('Bun.spawn only in exec modules; fs writes only in cache.ts', () => {
     const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
       const p = join(dir, name);
       return statSync(p).isDirectory() ? walk(p) : [p];
@@ -323,7 +332,9 @@ describe('static guarantees', () => {
     const files = walk('src').filter((f) => f.endsWith('.ts'));
     for (const f of files) {
       const text = readFileSync(f, 'utf8');
-      if (f !== 'src/git/exec.ts') expect(text).not.toContain('Bun.spawn');
+      // The two vetted spawn wrappers: git (src/git/exec.ts) and jj
+      // (src/jj/exec.ts, the read-only allowlist). Nothing else may spawn.
+      if (f !== 'src/git/exec.ts' && f !== 'src/jj/exec.ts') expect(text).not.toContain('Bun.spawn');
       if (f !== 'src/cache.ts') {
         for (const tok of ['Bun.write', 'writeFile(', 'mkdir(', 'utimes', 'chmod(']) {
           expect(text).not.toContain(tok);
@@ -331,6 +342,64 @@ describe('static guarantees', () => {
       }
     }
   });
+});
+
+describe.skipIf(!HAS_JJ)('jj repos', () => {
+  test('bookmarks page lists main under the Bookmark heading', async () => {
+    const res = await get('/jjrepo/-/bookmarks');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('Bookmarks');
+    expect(text).toContain('Bookmark');
+    expect(text).toContain('main');
+    expect(text).toContain('left');
+    expect(text).toContain('right');
+  }, 120000);
+
+  test('operations page lists at least one operation', async () => {
+    const res = await get('/jjrepo/-/operations');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('Operations');
+    expect(text).not.toContain('No operations.');
+    const m = /(\d+) operations?/.exec(text);
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBeGreaterThan(0);
+  }, 120000);
+
+  test('workspaces page lists ws2', async () => {
+    const res = await get('/jjrepo/-/workspaces');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('Workspaces');
+    expect(text).toContain('ws2');
+  }, 120000);
+
+  test('status page shows the working-copy view', async () => {
+    const res = await get('/jjrepo/-/status');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('Working copy');
+    expect(text).toContain('(@ vs @-)');
+    expect(text).toContain('@');
+  }, 120000);
+
+  test('non-colocated jj repo is browsable', async () => {
+    const res = await get('/jjnonco');
+    expect(res.status).toBe(302);
+    const loc = res.headers.get('location') ?? '/';
+    const followed = await get(loc);
+    expect(followed.status).toBe(200);
+    const text = await followed.text();
+    expect(text).toContain('pathbar');
+    // The tree page renders even though the git store lives outside
+    // the workspace (no `.git` in jjnonco).
+    const tree = await get('/jjnonco/-/tree/%3Aworktree/');
+    expect(tree.status).toBe(200);
+    const treeText = await tree.text();
+    expect(treeText).toContain('pathbar');
+    expect(treeText).toContain('n.txt');
+  }, 120000);
 });
 
 describe('read-only crawl', () => {
@@ -342,6 +411,12 @@ describe('read-only crawl', () => {
       seeds.push(`/${enc}/-/tree/main/`, `/${enc}/-/commits/main`, `/${enc}/-/branches`, `/${enc}/-/tags`, `/${enc}/-/status`, `/${enc}/-/about`, `/${enc}/-/insights`, `/${enc}/-/tree/%3Aworktree/`);
     }
     seeds.push('/alpha/-/blob/main/README.md', '/alpha/-/blame/main/README.md', '/alpha/-/raw/main/README.md', '/alpha/-/raw/main/page.html', '/alpha/-/compare/main...feature/a/b', '/alpha/-/archive/main.tar.gz', '/alpha/-/search?q=answer&ref=main', '/alpha/-/commits/%3Aworktree');
+    // The snapshot above hashes the whole fixture tree (including the jj
+    // repos' `.jj` directories); seeding the jj pages proves browsing
+    // them never snapshots or otherwise writes to those directories.
+    if (HAS_JJ) {
+      seeds.push('/jjrepo/-/bookmarks', '/jjrepo/-/operations', '/jjrepo/-/workspaces', '/jjrepo/-/status', '/jjrepo/-/tree/%3Aworktree/', '/jjnonco/-/tree/%3Aworktree/', '/jjnonco/-/status');
+    }
     const visited = new Set<string>();
     const queue: Array<{ url: string; depth: number }> = seeds.map((url) => ({ url, depth: 0 }));
     let count = 0;

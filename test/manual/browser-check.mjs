@@ -65,6 +65,28 @@ try {
   record('last-commit fragment loaded', fragOk, fragOk ? 'last-commit cells patched in the file table' : 'no patched cells within timeout');
   await recordShot(page, 'screenshot light tree after fragments', 'light-tree-frag.png');
 
+  // --- Jujutsu (jj) pages (only when fixtures were built with jj) ---
+  const hasJjFixtures = (() => {
+    try {
+      execSync('jj --ignore-working-copy --no-pager --color=never --version', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      statSync(join(ROOT, 'jjrepo', '.jj'));
+      return true;
+    } catch { return false; }
+  })();
+  if (hasJjFixtures) {
+    for (const [label, path, png] of [
+      ['jj bookmarks', '/jjrepo/-/bookmarks', 'jj-bookmarks.png'],
+      ['jj operations', '/jjrepo/-/operations', 'jj-operations.png'],
+      ['jj workspaces', '/jjrepo/-/workspaces', 'jj-workspaces.png'],
+    ]) {
+      const resp = await page.goto(`${BASE}${path}`, { waitUntil: 'domcontentloaded' });
+      record(`${label} page`, resp.status() === 200, `status ${resp.status()}`);
+      await recordShot(page, `screenshot ${label}`, png);
+    }
+  } else {
+    console.log('SKIP  jj pages (jj binary or jjrepo fixture unavailable)');
+  }
+
   // --- Syntax highlighting applied in browser ---
   await page.goto(`${BASE}/alpha/-/blob/main/src/core.ts`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.codeview span', { timeout: 15000 }).catch(() => undefined);

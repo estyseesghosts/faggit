@@ -1,5 +1,6 @@
 /** Repo model helpers: targeting, fingerprint, path display. */
-import { stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { AppState, Repo } from '../context';
 import { runGit, type GitTarget } from './exec';
 
@@ -31,6 +32,25 @@ async function mtimeOf(path: string): Promise<number> {
   try { return (await stat(path)).mtimeMs; } catch { return 0; }
 }
 
+/**
+ * Current jj operation head(s) for cache invalidation. The heads path is a
+ * file in some layouts and a directory of operation-id files in the simple
+ * op-heads store; both contribute their contents (missing contributes '').
+ */
+async function jjOpHeads(repo: Repo): Promise<string> {
+  if (!repo.jj) return '';
+  const headsPath = join(repo.jj.repoDir, 'op_heads', 'heads');
+  try {
+    const st = await stat(headsPath);
+    if (st.isDirectory()) {
+      const entries = await readdir(headsPath);
+      entries.sort();
+      return entries.join(',');
+    }
+    try { return await Bun.file(headsPath).text(); } catch { return ''; }
+  } catch { return ''; }
+}
+
 /** Fingerprint = hash of HEAD, refs, index mtime, FETCH_HEAD mtime (memoized 2s). */
 export async function fingerprint(state: AppState, repo: Repo): Promise<string> {
   const memo = state.fingerprintMemo.get(repo.id);
@@ -43,7 +63,15 @@ export async function fingerprint(state: AppState, repo: Repo): Promise<string> 
   // commonDir/index (the main worktree's), so staging there must bust it.
   const idxM = await mtimeOf(`${repo.gitDir}/index`);
   const fetchM = await mtimeOf(`${repo.gitDir}/FETCH_HEAD`);
-  const value = fnv(`${head}\n${refs.text}\n${idxM}\n${fetchM}`);
+  let base = `${head}\n${refs.text}\n${idxM}\n${fetchM}`;
+  if (repo.jj) {
+    // jj-only changes (describe/rebase/new) may leave HEAD/refs untouched,
+    // so also hash the operation head and the working-copy checkout state.
+    const opHeads = await jjOpHeads(repo);
+    const wcM = await mtimeOf(join(repo.jj.root, '.jj', 'working_copy', 'checkout'));
+    base = `${base}\n${opHeads}\n${wcM}`;
+  }
+  const value = fnv(base);
   state.fingerprintMemo.set(repo.id, { at: now, value });
   return value;
 }

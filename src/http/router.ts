@@ -6,12 +6,13 @@ import { discover } from '../git/discover';
 import { homePage, homeActivityFragment } from '../render/pages/home';
 import { treePage, blobPage, blamePage } from '../render/pages/repo';
 import { commitsPage, commitPage, comparePage } from '../render/pages/commits';
-import { branchesPage, tagsPage, tagDetailPage } from '../render/pages/branchesTags';
-import { statusPage, stashesPage, stashDetailPage, worktreesPage, nestedPage, reflogPage, aboutPage } from '../render/pages/localPages';
+import { branchesPage, bookmarksPage, tagsPage, tagDetailPage } from '../render/pages/branchesTags';
+import { statusPage, stashesPage, stashDetailPage, worktreesPage, workspacesPage, operationsPage, operationPage, nestedPage, reflogPage, aboutPage } from '../render/pages/localPages';
 import { insightsPage, languagesPage, contributorsPage, activityPage, codeFrequencyFragment, globalActivityPage } from '../render/pages/insights';
 import { repoSearchPage, globalSearchPage } from '../render/pages/search';
 import { lastCommitsFragment, treeFragment, containedFragment, linesFragment, filesJson, loadDiffFragment } from '../render/pages/fragments';
 import { listBranches, listTags, listRemotesRefs, verifyCommit, defaultBranch, splitRefPath, headInfo } from '../git/refs';
+import { jjBookmarks, jjHead, resolveJjRev } from '../jj/meta';
 import { runGit, runGitStream } from '../git/exec';
 import { targetOf, escapeRepoId } from '../git/repo';
 import { readBlobByOid, blobOidAt, parseLfsPointer, lfsObjectPath, rawContentType } from '../git/blob';
@@ -50,6 +51,17 @@ async function candidateRefs(repo: Repo): Promise<string[]> {
   const names = new Set<string>();
   names.add('HEAD');
   for (const x of [...b, ...t, ...r]) { names.add(x.short); names.add(x.fullRef); }
+  // jj names: bookmarks (which may contain slashes), remote bookmarks and
+  // the working-copy revs. Resolved through jj, not git, in resolveRefPath.
+  if (repo.jj) {
+    const bookmarks = await jjBookmarks(repo).catch(() => []);
+    for (const bm of bookmarks) {
+      names.add(bm.name);
+      if (bm.remote) names.add(`${bm.name}@${bm.remote}`);
+    }
+    names.add('@');
+    names.add('@-');
+  }
   return [...names];
 }
 
@@ -64,8 +76,16 @@ export async function resolveRefPath(
   const candidates = await candidateRefs(repo);
   const split = splitRefPath(segments, candidates);
   if (split) {
-    const sha = await verifyCommit(repo, split.ref);
+    const jjSha = repo.jj ? await resolveJjRev(repo, split.ref) : null;
+    const sha = jjSha ?? await verifyCommit(repo, split.ref);
     return { ref: split.ref, path: split.rest.join('/'), sha };
+  }
+  // jj repos: a single-segment change id, @ or @- resolves through jj
+  // first (git would read '@' as HEAD, which is @- in a colocated repo).
+  if (repo.jj) {
+    const first = segments[0] ?? '';
+    const jjSha = await resolveJjRev(repo, first);
+    if (jjSha) return { ref: first, path: segments.slice(1).join('/'), sha: jjSha };
   }
   // Try longest prefix verifying as commit (sha or expression).
   for (let n = segments.length; n >= 1; n--) {
@@ -205,6 +225,11 @@ type RepoHandler = (ctx: RepoCtx) => Promise<Response>;
 
 /** Redirects a bare repo URL to its default-branch tree. */
 async function defaultTreeRedirect(repo: Repo): Promise<Response> {
+  // jj repos open on the working-copy commit @ (git's HEAD is @-, not @).
+  if (repo.jj) {
+    const head = await jjHead(repo).catch(() => null);
+    if (head?.commitId) return redirect(`/${escapeRepoId(repo.id)}/-/tree/${encodePath(head.commitId)}/`);
+  }
   const def = await defaultBranch(repo);
   const target = def ? `/${escapeRepoId(repo.id)}/-/tree/${encodePath(def)}/` : `/${escapeRepoId(repo.id)}/-/tree/HEAD/`;
   return redirect(target);
@@ -503,6 +528,11 @@ const repoViewHandlers = new Map<string, RepoHandler>([
   ['commit', handleCommit],
   ['compare', handleCompare],
   ['branches', async (ctx) => htmlResponse(await branchesPage(ctx.state, ctx.repo, ctx.url.searchParams))],
+  ['bookmarks', async (ctx) => htmlResponse(await bookmarksPage(ctx.state, ctx.repo, ctx.url.searchParams))],
+  ['operations', async (ctx) => ctx.afterView.length === 0
+    ? htmlResponse(await operationsPage(ctx.state, ctx.repo, ctx.url.searchParams))
+    : htmlResponse(await operationPage(ctx.state, ctx.repo, ctx.afterView.join('/')))],
+  ['workspaces', async (ctx) => htmlResponse(await workspacesPage(ctx.state, ctx.repo))],
   ['tags', async (ctx) => ctx.afterView.length === 0
     ? htmlResponse(await tagsPage(ctx.state, ctx.repo, ctx.url.searchParams))
     : htmlResponse(await tagDetailPage(ctx.state, ctx.repo, ctx.afterView.join('/')))],

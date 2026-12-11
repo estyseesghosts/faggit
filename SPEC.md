@@ -184,7 +184,7 @@ call `git/*` and `fs/*` only.
 This is the most important non-functional requirement. It is enforced in code
 and verified by tests.
 
-### 5.1 `git/exec.ts` is the only process spawner
+### 5.1 `git/exec.ts` and `jj/exec.ts` are the only process spawners
 
 - `Bun.spawn` with an argv array. Never a shell. Never string interpolation into
   a command.
@@ -232,6 +232,22 @@ and verified by tests.
 - **Errors** surface as typed results (`{ok:false, code, stderr}`), never thrown
   raw to the page.
 
+**jj (Jujutsu) metadata** goes through `src/jj/exec.ts` under the same regime:
+
+- **Global args on every call**: `--ignore-working-copy --no-pager
+  --color=never --quiet -R <workspace root>`. `--ignore-working-copy` is
+  mandatory: without it even `jj log` snapshots the working copy and writes the
+  operation log and `@`, violating read-only.
+- **Allowlist of read-only forms only**: `log`, `show`, `diff`, `status`,
+  `file list|show|annotate|search`, `bookmark list`, `tag list`,
+  `op log|show|diff`, `workspace list|root`, `git remote list`, `git root`,
+  `config list|get`, `evolog`, `interdiff`, `root`, `version`, `help`.
+  Rejects `--config`, `--ignore-immutable`, interactive/tool/editor flags and
+  caller-supplied `-R`.
+- **Environment**: the same minimal env as git, plus `JJ_EDITOR=true`.
+- **Limits**: same output caps, timeout and concurrency semaphore as git.
+- A missing `jj` binary degrades to the plain git view of the repository.
+
 ### 5.2 Direct filesystem access
 
 Allowed, read-only: `.git/HEAD`, `.git/FETCH_HEAD` (mtime), `.git/description`,
@@ -239,7 +255,9 @@ Allowed, read-only: `.git/HEAD`, `.git/FETCH_HEAD` (mtime), `.git/description`,
 `.git/CHERRY_PICK_HEAD`, `.git/REVERT_HEAD`, `.git/BISECT_LOG`,
 `.git/objects/xx/yyyy` (existence only), `.git/objects/pack/` (listing/sizes),
 `.git/lfs/objects/` (reads), `.git/hooks/` (listing only), `.git/info/exclude`,
-and worktree files for `:worktree` (§10).
+for jj repos `.jj/repo/store/{type,git_target}`, `.jj/repo/op_heads/heads/`
+(listing), `.jj/repo` (file contents in secondary workspaces) and
+`.jj/working_copy/checkout` (mtime), and worktree files for `:worktree` (§10).
 
 All fs access goes through `fs/worktree.ts` or `git/repo.ts` helpers that only
 open files read-only (`Bun.file`,
@@ -321,7 +339,7 @@ endpoint performs a side effect.
 - Follow directory symlinks only if their realpath is inside root; track visited
   realpaths to prevent loops.
 - **Do continue descending into repositories** (to find nested repos), but skip
-  each repo's `.git` directory.
+  each repo's `.git` and `.jj` directories.
 - Classify each hit:
   | Kind | Detection |
   |---|---|
@@ -374,6 +392,31 @@ Presentation:
 - "Rescan" button on Home → `POST /_/rescan` (form) → redirect back.
   POST is the one state-changing exception (§5.3, §6): it only
   refreshes in-memory state, so it must not ride on `GET`.
+
+### 7.5 Jujutsu (jj) repositories
+
+A jj repository is also a Git repository (its commit store is Git-backed), so
+it is browsed with the same object layer; jj adds a metadata layer on top.
+Detection is on-disk and spawns no jj process:
+
+- A directory containing `.jj` is a jj repo (never descend into `.jj`).
+- `.jj/repo` is a directory in the main workspace and a *file* containing a
+  path relative to `.jj` in secondary workspaces (`jj workspace add`); resolve
+  it like a `.git` file.
+- `<repoDir>/store/type` must be `git` (Git-backed store) for jj support;
+  other backends fall back to plain Git classification.
+- The backing Git dir is `<repoDir>/store/git_target`, resolved relative to
+  `<repoDir>/store` (colocated repos point at `<workspace>/.git`; a
+  non-colocated repo has no `.git` in the workspace). `colocated` = the backing
+  Git dir is the workspace's own `.git`.
+- `worktreePath` is the workspace root; one repo entry per workspace - never a
+  duplicate entry for both `.jj` and `.git`.
+- Workspaces sharing a `repoDir` group like worktrees: the main workspace
+  (where `.jj/repo` is a directory) is the parent; the others are children with
+  relation `workspace`.
+- The fingerprint additionally hashes the operation ids in
+  `.jj/repo/op_heads/heads/` and the mtime of `.jj/working_copy/checkout`, so
+  jj-only operations invalidate cached metadata.
 
 ---
 
@@ -944,6 +987,40 @@ card on Activity, and the weekly chart plus author table on Contributors.
   --all --since=30.days` per repo, merged by date), grouped by day, each row
   prefixed with repo name; filter "mine".
 
+### 11.16 Jujutsu (jj) pages
+
+For repositories discovered with jj metadata (§7.5) the chrome reflects jj;
+plain git repositories are unchanged:
+
+- **Header**: `jj` badge, plus `colocated` when the workspace also has its own
+  `.git`. The PathBar adds a `JJ dir` item.
+- **Tabs**: primary Code · Commits · Bookmarks · Tags · Insights; secondary
+  Status · Operations · Workspaces · Nested · Search · About. No Stashes,
+  Reflog or Worktrees (jj has no stash; its reflog equivalent is the operation
+  log).
+- **Code** defaults to the working-copy commit `@` (resolved to its commit id;
+  `@`/`@-`/change-id URLs resolve through jj before git). The ref selector
+  offers Working copy (@), Parent (@-), Working tree (`:worktree`), bookmarks
+  and tags, labelled `@`/`@-`.
+- **Commits**: rows carry the change-id pill, bookmark chips and `@`,
+  conflict, empty, immutable and divergent badges. The commit page adds the
+  change id, a conflict banner and an evolog section ("Versions of this
+  change").
+- **Bookmarks** `/-/bookmarks`: local and remote bookmarks with target
+  (change id + commit id), tracking and conflict (`name??`) state.
+- **Status**: the working-copy diff `@-..@` rendered with DiffView, the
+  `jj status` summary, and a conflicted-commits section (instead of
+  staged/unstaged/untracked).
+- **Operations** `/-/operations` and `/-/operations/<opId>`: the operation
+  log (id, time, user, description) with each operation's patch
+  (`jj op show -p`) on the detail page.
+- **Workspaces** `/-/workspaces`: jj workspaces (name, root, `@`) plus the
+  workspace directories discovered as related repos.
+- Tags stay the Git tags in the backing store.
+- Known limits: Git-ref-driven aggregate views (`--all` walks, e.g. insights
+  and global search) see the backing store's refs; in colocated repos jj keeps
+  them in sync, in non-colocated repos they may lag until `jj git export`.
+
 ---
 
 ## 12. Client (`public/app.ts`)
@@ -1064,6 +1141,7 @@ requests.
 |---|---|---|
 | Object-derived (commit info, tree listings, blob metadata, diffs, blame, language stats, file lists, last-commit-per-entry, insights) | object/commit sha (+ params) | never (LRU eviction only) |
 | Repo state (branch list, tags, ahead/behind, HEAD state, summaries, sparklines, Home activity, recent activity feed, contributors-at-HEAD) | repo id + **fingerprint** | fingerprint change |
+| jj metadata (head, commit meta, bookmarks, op log, evolog, workspaces, status text) | repo id + **operation id** | operation change (operation ids are also part of the fingerprint) |
 | Working tree (`status`, `:worktree` listings) | repo id | TTL 2 s |
 | Discovery | — | rescan |
 
@@ -1105,8 +1183,8 @@ timeout, concurrency) are implemented as configuration caps in code.
 | Files per diff before "show all" | 300 |
 | Lines for blame | 20 000 |
 | Grep caps | §11.14 |
-| Git call timeout | 10 s (code-frequency and contributors: 60 s) |
-| Global concurrency | 8 git processes |
+| Git/jj call timeout | 10 s (code frequency is capped at 5 000 commits and returns partial data) |
+| Global concurrency | 8 git processes (and 8 jj processes) |
 
 MUST stay usable on a repo the size of linux.git (lazy fragments,
 caps, streaming): every page renders within 2 s cold or shows a
@@ -1144,6 +1222,10 @@ timing rows above; not enforced by an automated perf test.)
       yet built); directory named `-`
   12. branch `feature/a/b`; tag and branch both named `v1`; annotated,
       lightweight tags
+  13. jj repositories (only when `jj` is installed): a colocated repo with
+      bookmarks, a conflicted merge and a secondary workspace, and a
+      non-colocated repo whose Git store lives outside root. jj-specific tests
+      skip when `jj` is absent.
   13. remote URL containing `user:token@`; remotes for github/gitlab/custom
       host; `FETCH_HEAD` present
   14. `.git-blame-ignore-revs`; `.gitattributes` with linguist overrides;
@@ -1339,6 +1421,17 @@ README.
   single-commit views only. Contributors chart/table reuse the one contributors
   walk. The global activity feed's commits are cached by fingerprint. Code
   frequency is capped (5 000 commits / 10 s) and returns partial data.
+- Jujutsu (jj) support (2026-12-11, chosen): hybrid - the Git object layer
+  keeps browsing trees/blobs/diffs/blame, and a thin read-only jj layer adds
+  the metadata Git does not have. Discovery detects `.jj` (colocated and
+  non-colocated workspaces); `jj/exec.ts` always passes `--ignore-working-copy`
+  and a read-only allowlist; jj metadata is cached by operation id and the
+  operation ids are part of the fingerprint. jj repos get Bookmarks,
+  Operations and Workspaces tabs, a working-copy Status view, change-id /
+  bookmark / `@` / conflict badges, evolog, and default to the working-copy
+  commit `@`. Plain Git repos are unchanged. Revset search is deferred.
+  Aggregate views driven by Git `--all` refs may lag in non-colocated repos
+  until `jj git export`.
 - Phosphor Geist restyle (2026-12-11, chosen): adopt the Geist "Phosphor"
   direction (`geist-design.md`) adapted for the web, replacing the
   GitHub/Primer look. Decided: strict zero corner radius everywhere;

@@ -3,7 +3,15 @@ import type { Config } from './config';
 import { LruCache } from './cache';
 
 export type RepoKind = 'normal' | 'bare' | 'worktree' | 'submodule';
-export type RelationKind = 'nested' | 'submodule' | 'worktree';
+export type RelationKind = 'nested' | 'submodule' | 'worktree' | 'workspace';
+
+/** Jujutsu metadata for a repo backed by a jj store over a git dir. */
+export interface JjInfo {
+  root: string;
+  repoDir: string;
+  storeGitDir: string;
+  colocated: boolean;
+}
 
 /** A discovered repository. */
 export interface Repo {
@@ -18,6 +26,12 @@ export interface Repo {
   relation: RelationKind | null;
   children: string[];
   hasDashSegment: boolean;
+  jj?: JjInfo;
+}
+
+/** True if the repo is a Jujutsu (jj) repo over its git object layer. */
+export function isJjRepo(repo: Repo): boolean {
+  return repo.jj !== undefined;
 }
 
 /** Mutable app-wide state. */

@@ -1,11 +1,16 @@
 /** Shared page helpers: repo page chrome, resolved ref info, disk badges. */
-import type { AppState, Repo } from '../../context';
-import { html, raw } from '../html';
+import { isJjRepo, type AppState, type Repo } from '../../context';
+import { html, raw, icon, type Html } from '../html';
 import { layout } from '../html';
 import {
-  repoHeader, repoTabs, pathBar, banner,
+  repoHeader, repoTabs, pathBar, banner, refSelector, encodeRef,
   type PathItem, type TabCounts,
 } from '../components/common';
+import { jjAvailable } from '../../jj/exec';
+import {
+  jjHead, jjBookmarks, jjWorkspaces, jjOpLog,
+  type JjBookmark, type JjWorkspace,
+} from '../../jj/meta';
 import { listBranches, listTags, headInfo, defaultBranch, type HeadState } from '../../git/refs';
 import { listStashes, worktreeList } from '../../git/local';
 import { getRemotes, type RemoteInfo } from '../../git/remotes';
@@ -13,7 +18,7 @@ import { repoFlags, type RepoFlags } from '../../git/meta';
 import { getStatus, statusForPath, type StatusEntry } from '../../git/status';
 import { approxBytes } from '../../cache';
 import { join } from 'node:path';
-import { fingerprint, shortenHome } from '../../git/repo';
+import { fingerprint, shortenHome, escapeRepoId } from '../../git/repo';
 
 /** Resolved ref info for a page. */
 export interface Resolved {
@@ -21,6 +26,16 @@ export interface Resolved {
   sha: string | null;
   isWorktree: boolean;
   isSha: boolean;
+}
+
+/** jj working-copy data for a jj repo: @/@- commits, op id, bookmarks, workspaces. */
+export interface JjRefData {
+  workingCopy: string;
+  parent: string;
+  opId: string;
+  bookmarks: JjBookmark[];
+  workspaces: JjWorkspace[];
+  workspaceName: string;
 }
 
 /** Per-repo data shared by every repo page: refs, remotes, flags, tab counts. */
@@ -31,10 +46,21 @@ export interface RefData {
   def: string | null;
   counts: TabCounts;
   flags: RepoFlags;
+  jj?: JjRefData;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isJjRefData(value: unknown): value is JjRefData {
+  if (!isRecord(value)) return false;
+  return typeof value['workingCopy'] === 'string'
+    && typeof value['parent'] === 'string'
+    && typeof value['opId'] === 'string'
+    && typeof value['workspaceName'] === 'string'
+    && Array.isArray(value['bookmarks'])
+    && Array.isArray(value['workspaces']);
 }
 
 function isRefData(value: unknown): value is RefData {
@@ -53,6 +79,7 @@ function isRefData(value: unknown): value is RefData {
     if (typeof flags[key] !== 'boolean') return false;
   }
   if (!(typeof flags['operation'] === 'string' || flags['operation'] === null)) return false;
+  if (value['jj'] !== undefined && !isJjRefData(value['jj'])) return false;
   return true;
 }
 
@@ -70,13 +97,48 @@ export async function refData(
   const fp = await fingerprint(state, repo);
   const key = `refdata:${repo.id}:${fp}:${flagsRef ?? ''}`;
   const cached = state.cache.getValidated(key, isRefData);
-  if (cached) return cached;
-  const [branches, tags, remotes, def] = await Promise.all([
+  if (cached && !(isJjRepo(repo) && repo.jj && !cached.jj)) return cached;
+  const [branches, tags, remotes, gitDef] = await Promise.all([
     listBranches(repo),
     listTags(repo),
     getRemotes(repo, state.config.hostMap),
     defaultBranch(repo),
   ]);
+  let def: string | null = gitDef;
+  let jj: JjRefData | undefined;
+  let bookmarksCount: number | undefined;
+  let extraWorkspaces: number | undefined;
+  if (isJjRepo(repo) && repo.jj) {
+    const jjInfo = repo.jj;
+    try {
+      const [head, bookmarks, workspaces, ops] = await Promise.all([
+        jjHead(repo),
+        jjBookmarks(repo),
+        jjWorkspaces(repo),
+        jjOpLog(repo, 1).catch(() => []),
+      ]);
+      if (head && head.commitId) {
+        const currentWs = workspaces.find((w) => w.root === jjInfo.root)
+          ?? (repo.worktreePath ? workspaces.find((w) => w.root === repo.worktreePath) : undefined)
+          ?? workspaces.find((w) => w.commitId === head.commitId);
+        jj = {
+          workingCopy: head.commitId,
+          parent: head.parentCommitId ?? '',
+          opId: ops[0]?.id ?? '',
+          bookmarks,
+          workspaces,
+          workspaceName: currentWs?.name ?? 'default',
+        };
+        def = head.commitId;
+        bookmarksCount = bookmarks.filter((b) => b.remote === null).length;
+        extraWorkspaces = currentWs
+          ? workspaces.filter((w) => w !== currentWs).length
+          : Math.max(0, workspaces.length - 1);
+      }
+    } catch {
+      jj = undefined;
+    }
+  }
   const flags = await repoFlags(repo, flagsRef ?? def);
   const stashes = repo.isBare ? [] : await listStashes(repo);
   const wts = repo.isBare ? [] : await worktreeList(repo);
@@ -91,8 +153,11 @@ export async function refData(
       stashes: stashes.length,
       worktrees: wts.length > 1 ? wts.length - 1 : (repo.kind === 'worktree' ? 1 : 0),
       nested: repo.children.length,
+      ...(bookmarksCount !== undefined ? { bookmarks: bookmarksCount } : {}),
+      ...(extraWorkspaces !== undefined ? { workspaces: extraWorkspaces } : {}),
     },
     flags,
+    ...(jj ? { jj } : {}),
   };
   state.cache.set(key, data, approxBytes(data));
   return data;
@@ -117,8 +182,16 @@ export async function repoLayout(
   const tabs = repoTabs(repo, activeTab, rd.counts, rd.def ?? 'HEAD');
   const pathItems = opts.pathItems ?? defaultPathItems(repo);
   const pb = pathBar(pathItems);
+  let jjWarning: ReturnType<typeof html> = html``;
+  if (repo.jj) {
+    try {
+      if ((await jjAvailable()) === null) {
+        jjWarning = banner('warn', html`jj binary not found - showing the git view of this repository.`);
+      }
+    } catch { /* keep the git view without a banner */ }
+  }
   // One repo frame (header + tabs + PathBar) in the layout tabs slot; the body slot is the pane only.
-  const frame = raw(`<div class="repoframe">${header.value}${tabs.value}${pb.value}</div>`);
+  const frame = raw(`<div class="repoframe">${header.value}${tabs.value}${jjWarning.value}${pb.value}</div>`);
   return layout(state, title, body, { tabs: frame });
 }
 
@@ -153,8 +226,10 @@ export function repoPathItems(repo: Repo, opts: RepoPathItemsOptions = {}): Path
     path: repo.gitDir,
     ...(opts.gitDirText && (repo.isBare || !repo.worktreePath) ? { text: opts.gitDirText } : {}),
   };
+  const jjDirItem: PathItem | null = repo.jj ? { label: 'JJ dir', path: join(repo.jj.root, '.jj') } : null;
   if (repo.isBare) {
     if (opts.includeGitDir !== false) items.push(gitDirItem);
+    if (jjDirItem) items.push(jjDirItem);
     items.push(...(opts.tail ?? []));
     return items;
   }
@@ -166,6 +241,7 @@ export function repoPathItems(repo: Repo, opts: RepoPathItemsOptions = {}): Path
   if (opts.includeCommonDir && repo.commonDir !== repo.gitDir) {
     items.push({ label: 'Common dir', path: repo.commonDir });
   }
+  if (jjDirItem) items.push(jjDirItem);
   items.push(...(opts.tail ?? []));
   return items;
 }
@@ -173,6 +249,47 @@ export function repoPathItems(repo: Repo, opts: RepoPathItemsOptions = {}): Path
 /** Default PathBar items for repo pages. */
 export function defaultPathItems(repo: Repo): PathItem[] {
   return repoPathItems(repo, { includeCommonDir: true });
+}
+
+/** Display label for a ref: `@`/`@-`/`Working tree` for jj working-copy refs. */
+export function refDisplay(repo: Repo, rd: RefData, current: string): string {
+  if (current === ':worktree') return 'Working tree';
+  if (isJjRepo(repo) && rd.jj) {
+    if (current === '@' || current === '@-') return current;
+    if (rd.jj.workingCopy && current === rd.jj.workingCopy) return '@';
+    if (rd.jj.parent && current === rd.jj.parent) return '@-';
+  }
+  return current;
+}
+
+/** Ref selector: jj-aware choices for jj repos, branches+tags for git repos. */
+export function refSelectorFor(repo: Repo, rd: RefData, current: string, view: string): Html {
+  if (!isJjRepo(repo) || !rd.jj || !rd.jj.workingCopy) {
+    const refs = [...rd.branches.map((b) => b.short), ...rd.tags.map((t) => t.short)];
+    const extras = repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }];
+    return refSelector(repo.id, current, refs, extras, view);
+  }
+  const jj = rd.jj;
+  const base = `/${escapeRepoId(repo.id)}`;
+  const display = refDisplay(repo, rd, current);
+  const item = (value: string, text: string): Html =>
+    html`<a class="refitem ${refDisplay(repo, rd, value) === display && (value === current || display === '@' || display === '@-' || display === 'Working tree' || value === display) ? 'current' : ''}"
+href="${base}/-/${view}/${encodeRef(value)}">${text}</a>`;
+  const bookmarkNames = [...new Set(jj.bookmarks.filter((b) => b.remote === null).map((b) => b.name))];
+  return html`<details class="refselector">
+<summary class="btn">${icon('branch')} ${display} ${icon('chevron-down')}</summary>
+<div class="refmenu">
+<input type="search" class="reffilter" placeholder="Filter refs…" data-ref-filter
+aria-label="Filter refs">
+<div class="reflist">
+${item(jj.workingCopy, 'Working copy (@)')}
+${jj.parent ? item(jj.parent, 'Parent (@-)') : ''}
+${repo.isBare ? '' : item(':worktree', 'Working tree')}
+${bookmarkNames.map((n) => item(n, n))}
+${rd.tags.map((t) => item(t.short, t.short))}
+</div>
+</div>
+</details>`;
 }
 
 /**

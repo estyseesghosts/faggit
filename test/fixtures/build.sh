@@ -302,6 +302,42 @@ for i in range(10000):
 out.close(); proc.wait()
 PY
 
+# --- jj (Jujutsu) repos: colocated, merge conflict, workspace, non-colocated ---
+# jj is optional: without it these directories stay plain (nonexistent)
+# fixtures and jj-specific tests skip.
+if command -v jj >/dev/null 2>&1; then
+  # Isolate jj from the developer's own config and give it a fixture identity.
+  mkdir -p "${FIXTURES_DIR}/home" "${FIXTURES_DIR}/xdg"
+  jjenv=(env HOME="${FIXTURES_DIR}/home" XDG_CONFIG_HOME="${FIXTURES_DIR}/xdg"
+    JJ_USER="Ada Dev" JJ_EMAIL="ada@example.com" JJ_EDITOR=true)
+  jjq=(--no-pager --color=never)
+
+  # Colocated repo (`.jj` next to `.git`) with a bookmark, a merge conflict,
+  # and a secondary workspace discovered under the same root.
+  mkdir -p "$ROOT/jjrepo" && cd "$ROOT/jjrepo"
+  "${jjenv[@]}" jj git init "${jjq[@]}"
+  printf 'base\n' > base.txt
+  "${jjenv[@]}" jj describe -m "base change" "${jjq[@]}"
+  "${jjenv[@]}" jj bookmark create main -r @ "${jjq[@]}"
+  "${jjenv[@]}" jj new 'main' -m "left side" "${jjq[@]}"
+  printf 'left\n' > f.txt
+  "${jjenv[@]}" jj bookmark create left -r @ "${jjq[@]}"
+  "${jjenv[@]}" jj new 'main' -m "right side" "${jjq[@]}"
+  printf 'right\n' > f.txt
+  "${jjenv[@]}" jj bookmark create right -r @ "${jjq[@]}"
+  "${jjenv[@]}" jj new 'left' 'right' -m "merge with conflict" "${jjq[@]}"
+  "${jjenv[@]}" jj workspace add "$ROOT/jjws" --name ws2 -r 'main' "${jjq[@]}"
+
+  # Non-colocated repo: no `.git` in the workspace; the Git store lives
+  # outside the browser root.
+  git init -q --bare "${FIXTURES_DIR}/jj-store.git"
+  mkdir -p "$ROOT/jjnonco" && cd "$ROOT/jjnonco"
+  "${jjenv[@]}" jj git init --git-repo="${FIXTURES_DIR}/jj-store.git" "${jjq[@]}"
+  printf 'nonco\n' > n.txt
+  "${jjenv[@]}" jj describe -m "non-colocated change" "${jjq[@]}"
+  cd "$ROOT"
+fi
+
 # Version stamp: "<cksum crc> <cksum bytes>" of this script.
 read -r stamp_crc stamp_bytes _ <<<"${BUILD_STAMP}"
 printf '%s %s\n' "${stamp_crc}" "${stamp_bytes}" \

@@ -1,11 +1,12 @@
 /** Shared components: PathBar, copy, badges, tabs, ref selector, graph, sparkline. */
-import type { Repo } from '../../context';
+import { isJjRepo, type Repo } from '../../context';
 import { html, raw, icon, escapeHtml, encodePath, safeUrl, type Html } from '../html';
 import { shortenHome, escapeRepoId } from '../../git/repo';
 import { timeEl, shortSha } from '../time';
 import type { CommitInfo } from '../../git/log';
 import { computeLanes } from '../../git/log';
 import type { RemoteInfo } from '../../git/remotes';
+import type { JjCommitMeta } from '../../jj/meta';
 
 /** Button copying `text` to the clipboard; `data-copy` carries the full text. */
 export function copyButton(text: string, label = 'Copy'): Html {
@@ -73,6 +74,30 @@ export function remoteBadges(remotes: RemoteInfo[]): Html {
   return html`${shown}${extra}`;
 }
 
+/** jj badges for a repo header: `jj` plus `colocated` when colocated. */
+export function jjBadges(repo: Repo): Html {
+  if (!isJjRepo(repo) || !repo.jj) return html``;
+  return repo.jj.colocated
+    ? html`<span class="badge kind">jj</span> <span class="badge">colocated</span>`
+    : html`<span class="badge kind">jj</span>`;
+}
+
+/** jj badges for one commit: change id, bookmarks, and state flags. */
+export function jjCommitBadges(meta: JjCommitMeta): Html {
+  const parts: Array<Html> = [
+    html`<span class="badge jjchange" title="Change ID">${meta.changeId}</span>`,
+  ];
+  for (const name of meta.bookmarks) {
+    parts.push(html` <span class="badge refchip">${icon('branch')} ${name}</span>`);
+  }
+  if (meta.workingCopy) parts.push(html` <span class="badge">@</span>`);
+  if (meta.conflicted) parts.push(html` <span class="badge">conflict</span>`);
+  if (meta.empty) parts.push(html` <span class="badge">empty</span>`);
+  if (meta.immutable) parts.push(html` <span class="badge">immutable</span>`);
+  if (meta.divergent) parts.push(html` <span class="badge">divergent</span>`);
+  return html`${parts}`;
+}
+
 /** Repo kind badges. */
 export function kindBadges(repo: Repo, extras: string[] = []): Html {
   const badges: string[] = [];
@@ -100,6 +125,7 @@ ${icon('shield')} ${labels[code] ?? code}</span>`;
 export interface TabCounts {
   branches: number; tags: number; stashes: number; worktrees: number;
   nested: number; commits?: number;
+  bookmarks?: number; workspaces?: number; operations?: number;
 }
 
 /** Repo tab bar. */
@@ -108,6 +134,27 @@ export function repoTabs(repo: Repo, active: string, counts: TabCounts, refForCo
   const tab = (key: string, label: string, href: string, count?: number): Html =>
     html`<a class="tab ${active === key ? 'active' : ''}"
 href="${href}">${label}${count !== undefined && count > 0 ? html` <span class="pill">${count}</span>` : ''}</a>`;
+  if (isJjRepo(repo)) {
+    const primary: Array<Html> = [
+      tab('code', 'Code', `${base}/-/tree/${encodeRef(refForCode)}/`),
+      tab('commits', 'Commits', `${base}/-/commits/${encodeRef(refForCode)}`),
+      tab('bookmarks', 'Bookmarks', `${base}/-/bookmarks`, counts.bookmarks),
+      tab('tags', 'Tags', `${base}/-/tags`, counts.tags),
+      tab('insights', 'Insights', `${base}/-/insights`),
+    ];
+    const secondary: Array<Html> = [
+      tab('status', 'Status', `${base}/-/status`),
+      tab('operations', 'Operations', `${base}/-/operations`, counts.operations),
+      tab('workspaces', 'Workspaces', `${base}/-/workspaces`, counts.workspaces),
+    ];
+    if (counts.nested > 0) {
+      secondary.push(tab('nested', 'Nested', `${base}/-/nested`, counts.nested));
+    }
+    secondary.push(tab('search', 'Search', `${base}/-/search`));
+    secondary.push(tab('about', 'About', `${base}/-/about`));
+    return html`<nav class="tabs" aria-label="Repository"><span class="tabgroup">${primary}</span>
+<span class="tabgroup tabgroup-secondary">${secondary}</span></nav>`;
+  }
   // Primary tabs (the SPEC §1 views) left; local-state/utility tabs right-aligned as one group.
   const primary: Array<Html> = [
     tab('code', 'Code', `${base}/-/tree/${encodeRef(refForCode)}/`),
@@ -157,7 +204,7 @@ export function repoHeader(repo: Repo, remotes: RemoteInfo[], extraBadges: strin
   });
   return html`<div class="repohead">
 <div class="repohead-main"><span class="crumbs">${crumbs}</span>
-${kindBadges(repo, extraBadges)} ${remoteBadges(remotes)}</div>
+${kindBadges(repo, extraBadges)} ${jjBadges(repo)} ${remoteBadges(remotes)}</div>
 </div>`;
 }
 
@@ -210,7 +257,7 @@ ${seg}</a>`);
  */
 export function commitRow(
   repo: Repo, c: CommitInfo,
-  opts: { graphLane?: number; graphMaxLane?: number } = {},
+  opts: { graphLane?: number; graphMaxLane?: number; jjMeta?: JjCommitMeta } = {},
 ): Html {
   const base = `/${escapeRepoId(repo.id)}`;
   const chips: Array<Html> = [];
@@ -238,7 +285,7 @@ ${opts.graphLane !== undefined
 ${avatar(c.authorEmail, c.authorName, 20)}
 <div class="commitmeta">
 <div class="commitsubject"><a href="${base}/-/commit/${c.sha}">${c.subject}</a>
-${signatureBadge(c.signature)}${mergeBadge} ${chips}</div>
+${signatureBadge(c.signature)}${mergeBadge} ${chips}${opts.jjMeta ? html` ${jjCommitBadges(opts.jjMeta)}` : ''}</div>
 <div class="muted small">${c.authorName}${committedBy} · ${timeEl(c.committerDate)}</div>
 ${c.body && c.body.trim() !== c.subject ? html`<details class="commitbody"><summary>…</summary>
 <pre>${c.body.trim()}</pre></details>` : ''}

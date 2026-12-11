@@ -169,6 +169,7 @@ input[type="search"],input[type="text"],input[name="q"]{min-width:0}
 .banner-info{border-left-color:var(--info)}
 .muted{color:var(--muted)}
 .small{font-size:12px}
+.nowrap{white-space:nowrap}
 .ic{width:16px;height:16px;vertical-align:-3px}
 .avatar{vertical-align:-5px;border-radius:0;background:transparent}
 .repohead-main{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap}

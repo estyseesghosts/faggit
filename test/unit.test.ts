@@ -21,11 +21,14 @@ import { fingerprint } from '../src/git/repo';
 import { runGrep } from '../src/git/grep';
 import { diffView } from '../src/render/components/diffview';
 import type { DiffFile } from '../src/git/diff';
-import type { AppState } from '../src/context';
+import { isJjRepo, type AppState, type Repo } from '../src/context';
+import { validateJjArgs, ReadOnlyViolation, runJj, jjAvailable } from '../src/jj/exec';
+import { jjOpShow, jjEvolog, jjCommitMeta, jjBookmarks, jjHead, jjOpLog, resolveJjRev } from '../src/jj/meta';
+import { discover } from '../src/git/discover';
 import { matchesIgnore, loadConfig, defaultConfig } from '../src/config';
 import { LruCache, approxBytes, buildWarmCacheData, parseWarmCacheData, isWarmSummaryValue, isHomeActivityValue, saveWarmSummaries, loadWarmSummaries, loadWarmEntries, saveWarmCache, loadWarmCache } from '../src/cache';
-import { makeTempRepo } from './repo-fixture';
-import { mkdir, writeFile, symlink, rm, mkdtemp, utimes } from 'node:fs/promises';
+import { makeTempRepo, gitIn } from './repo-fixture';
+import { mkdir, writeFile, symlink, rm, mkdtemp, utimes, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -979,4 +982,265 @@ describe('grep caps', () => {
       await rm(tmp.dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('jj read-only validator', () => {
+  // Every allowlisted read-only form (see SIMPLE_ALLOWED / SUB_ALLOWED in
+  // src/jj/exec.ts) must pass without throwing; templates/values that merely
+  // contain dangerous-looking letters after a value-taking option are fine.
+  const allowed: string[][] = [
+    ['--version'],
+    ['-V'],
+    ['version'],
+    ['root'],
+    ['log', '--no-graph', '-r', '@', '-T', 'json({"x" => 1})'],
+    ['log', '-n', '10', '-r', 'main'],
+    ['log', '-Ttemplate-with-i-and-R-letters'],
+    ['show', 'abc123'],
+    ['diff', '-r', '@-', '@'],
+    ['status'],
+    ['evolog', '-r', '@'],
+    ['interdiff'],
+    ['help'],
+    ['help', 'log'],
+    ['file', 'list'],
+    ['file', 'show', 'f.txt'],
+    ['file', 'annotate', 'f.txt'],
+    ['file', 'search', 'pattern'],
+    ['bookmark', 'list', '-a'],
+    ['tag', 'list'],
+    ['op', 'log', '-n', '5'],
+    ['operation', 'show', 'abc123'],
+    ['op', 'diff', 'abc123'],
+    ['workspace', 'list'],
+    ['workspace', 'root'],
+    ['config', 'list'],
+    ['config', 'get', 'user.name'],
+    ['git', 'root'],
+    ['git', 'remote', 'list'],
+    // Option scanning stops at '--': what follows is a path, not a flag.
+    ['log', '--', '-weird-file.txt'],
+    ['log', '--', '--config'],
+  ];
+  for (const args of allowed) {
+    test(`accepts ${JSON.stringify(args)}`, () => {
+      expect(() => validateJjArgs(args)).not.toThrow();
+    });
+  }
+
+  // Write subcommands, non-allowlisted subcommand forms, dangerous global
+  // options, caller-supplied -R/--repository, interactive flags, and
+  // control characters must all be rejected before anything is spawned.
+  const rejected: string[][] = [
+    [],
+    ['git', 'push', 'origin', 'main'],
+    ['git', 'fetch'],
+    ['git', 'remote', 'add', 'x', 'y'],
+    ['git', 'import'],
+    ['abandon', '@'],
+    ['new', '-m', 'x'],
+    ['describe', '-m', 'x'],
+    ['edit'],
+    ['rebase', '-r', '@'],
+    ['duplicate', '@'],
+    ['restore', 'f.txt'],
+    ['squash'],
+    ['undo'],
+    ['redo'],
+    ['commit', '-m', 'x'],
+    ['bookmark', 'create', 'x'],
+    ['bookmark', 'delete', 'x'],
+    ['bookmark', 'set', 'x'],
+    ['tag', 'create', 'x'],
+    ['workspace', 'add', 'ws'],
+    ['log', '--config', 'ui.color=always'],
+    ['log', '--config=ui.color=always'],
+    ['log', '--config-file', '/tmp/x.toml'],
+    ['log', '--ignore-immutable'],
+    ['log', '--ignore-immutable=true'],
+    ['log', '--at-op', 'abc123'],
+    ['log', '--at-operation=abc123'],
+    ['log', '--repository', '/tmp/x'],
+    ['log', '--repository=/tmp/x'],
+    ['log', '-R', '/tmp/x'],
+    ['log', '-R/tmp/x'],
+    ['log', '-R.'],
+    ['log', '-R./x'],
+    ['log', '-i'],
+    ['log', '--interactive'],
+    ['log', '--interactive=true'],
+    ['log', '-gi'],
+    ['diff', '--tool', 'vim'],
+    ['log', '--editor', 'vim'],
+    // Caller-supplied repository selection before the subcommand.
+    ['-R', '/tmp/x', 'log'],
+    ['--ignore-immutable', 'log'],
+    ['log', 'bad' + String.fromCharCode(10) + 'arg'],
+    ['log', 'bad' + String.fromCharCode(1) + 'arg'],
+  ];
+  for (const args of rejected) {
+    test(`rejects ${JSON.stringify(args)}`, () => {
+      expect(() => validateJjArgs(args)).toThrow(ReadOnlyViolation);
+    });
+  }
+
+  test('runJj rejects writes and invalid roots before spawning', async () => {
+    await expect(runJj('/tmp', ['git', 'push'])).rejects.toThrow(ReadOnlyViolation);
+    await expect(runJj('/tmp', ['log', '--config', 'x=y'])).rejects.toThrow(ReadOnlyViolation);
+    await expect(runJj('/tmp', ['log', '-R', '/tmp/other'])).rejects.toThrow(ReadOnlyViolation);
+    await expect(runJj('', ['log'])).rejects.toThrow(ReadOnlyViolation);
+    await expect(runJj('/tmp/bad' + String.fromCharCode(10) + 'root', ['log']))
+      .rejects.toThrow(ReadOnlyViolation);
+  });
+
+  test('jjAvailable returns a version string or null', async () => {
+    const version = await jjAvailable();
+    expect(version === null || /^\d+\.\d+/.test(version)).toBe(true);
+  });
+});
+
+describe('jj meta guards', () => {
+  const jjRepo: Repo = {
+    id: 'jjrepo', name: 'jjrepo', kind: 'normal', worktreePath: '/tmp/jjrepo',
+    gitDir: '/tmp/jjrepo/.git', commonDir: '/tmp/jjrepo/.git',
+    isBare: false, parentId: null, relation: null, children: [], hasDashSegment: false,
+    jj: {
+      root: '/tmp/jjrepo', repoDir: '/tmp/jjrepo/.jj/repo',
+      storeGitDir: '/tmp/jjrepo/.git', colocated: true,
+    },
+  };
+  const plainRepo: Repo = { ...jjRepo, id: 'plain', name: 'plain', jj: undefined };
+
+  test('isJjRepo reflects the jj field', () => {
+    expect(isJjRepo(jjRepo)).toBe(true);
+    expect(isJjRepo(plainRepo)).toBe(false);
+  });
+
+  // All of these short-circuit before spawning jj, so they are hermetic
+  // even with no jj binary and no real repo behind the fake root above.
+  test('invalid or non-jj inputs short-circuit to empty results', async () => {
+    expect(await jjHead(plainRepo)).toBeNull();
+    expect(await jjBookmarks(plainRepo)).toEqual([]);
+    expect(await jjOpLog(plainRepo, 10)).toEqual([]);
+    expect(await jjOpLog(jjRepo, 0)).toEqual([]);
+    expect(await jjOpLog(jjRepo, Number.NaN)).toEqual([]);
+    expect(await jjOpShow(plainRepo, 'abc123')).toBe('');
+    expect(await jjOpShow(jjRepo, 'not-a-hex-op-id!')).toBe('');
+    expect(await jjOpShow(jjRepo, '')).toBe('');
+    expect(await jjEvolog(plainRepo, '@', 5)).toEqual([]);
+    expect(await jjEvolog(jjRepo, '', 5)).toEqual([]);
+    expect(await jjEvolog(jjRepo, '-r', 5)).toEqual([]);
+    expect(await jjEvolog(jjRepo, 'bad' + String.fromCharCode(10) + 'rev', 5)).toEqual([]);
+    expect(await jjEvolog(jjRepo, '@', 0)).toEqual([]);
+    expect((await jjCommitMeta(plainRepo, ['a'.repeat(40)])).size).toBe(0);
+    expect((await jjCommitMeta(jjRepo, ['not-hex', '@', ''])).size).toBe(0);
+  });
+
+  test('resolveJjRev leaves hex ids and unsafe revs to git / no-op', async () => {
+    expect(await resolveJjRev(plainRepo, 'main')).toBeNull();
+    expect(await resolveJjRev(jjRepo, 'a'.repeat(40))).toBeNull();
+    expect(await resolveJjRev(jjRepo, '')).toBeNull();
+    expect(await resolveJjRev(jjRepo, 'bad' + String.fromCharCode(10) + 'rev')).toBeNull();
+  });
+});
+
+describe('jj discovery', () => {
+  function appStateFor(root: string): AppState {
+    const config = defaultConfig();
+    config.root = root;
+    return {
+      config, repos: [], byId: new Map(), byWorktree: new Map(),
+      cache: new LruCache<unknown>(1024 * 1024), fingerprintMemo: new Map(),
+      lastScan: new Date(0), appJs: '', hljsJs: '', appCss: '', hljsCss: '',
+      iconsSvg: '', fonts: {}, staticHash: '', meEmails: [], scanCount: 0,
+    };
+  }
+
+  async function writeStore(repoDir: string, gitTarget: string | null): Promise<void> {
+    await mkdir(join(repoDir, 'store'), { recursive: true });
+    await writeFile(join(repoDir, 'store', 'type'), 'git');
+    if (gitTarget !== null) await writeFile(join(repoDir, 'store', 'git_target'), gitTarget);
+  }
+
+  test('resolves colocated, secondary-workspace, non-colocated and fallback layouts', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'gitshelf-jjdiscover-'));
+    try {
+      const root = join(base, 'root');
+      await mkdir(root, { recursive: true });
+
+      // Colocated main workspace: `.jj/repo` is a directory and git_target
+      // is relative to the store dir (the real jj layout).
+      const mainDir = join(root, 'cojj');
+      await mkdir(mainDir, { recursive: true });
+      gitIn(mainDir, ['init', '-q', '-b', 'main']);
+      await writeStore(join(mainDir, '.jj', 'repo'), '../../../.git');
+
+      // Secondary workspace: `.jj/repo` is a file naming the main repo dir,
+      // relative to `.jj` (no `.git` of its own in this fake layout).
+      const wsDir = join(root, 'cojj-ws');
+      await mkdir(join(wsDir, '.jj'), { recursive: true });
+      await writeFile(join(wsDir, '.jj', 'repo'), '../../cojj/.jj/repo');
+
+      // Non-colocated: no `.git` in the workspace; git_target is absolute
+      // and points at a bare store outside the browsed root.
+      const noncoDir = join(root, 'noncojj');
+      await mkdir(noncoDir, { recursive: true });
+      const storeGit = join(base, 'external-store.git');
+      gitIn(base, ['init', '-q', '--bare', storeGit]);
+      await writeStore(join(noncoDir, '.jj', 'repo'), storeGit);
+
+      // Fallback layout: no git_target file, backing repo at store/git.
+      const fallbackDir = join(root, 'fallbackjj');
+      await writeStore(join(fallbackDir, '.jj', 'repo'), null);
+      gitIn(join(fallbackDir, '.jj', 'repo', 'store'), ['init', '-q', '--bare', 'git']);
+
+      // Non-git store type: not a jj repo, falls back to plain `.git`.
+      const plainDir = join(root, 'plainjj');
+      await mkdir(plainDir, { recursive: true });
+      gitIn(plainDir, ['init', '-q', '-b', 'main']);
+      await mkdir(join(plainDir, '.jj', 'repo', 'store'), { recursive: true });
+      await writeFile(join(plainDir, '.jj', 'repo', 'store', 'type'), 'sqlite');
+
+      const rootReal = await realpath(root);
+      const state = appStateFor(rootReal);
+      await discover(state);
+
+      const colocated = state.byId.get('cojj');
+      expect(colocated).toBeDefined();
+      expect(isJjRepo(colocated!)).toBe(true);
+      const realMain = await realpath(mainDir);
+      expect(colocated!.jj!.root).toBe(realMain);
+      expect(colocated!.jj!.repoDir).toBe(join(realMain, '.jj', 'repo'));
+      expect(colocated!.jj!.storeGitDir).toBe(join(realMain, '.git'));
+      expect(colocated!.jj!.colocated).toBe(true);
+
+      const secondary = state.byId.get('cojj-ws');
+      expect(secondary).toBeDefined();
+      expect(isJjRepo(secondary!)).toBe(true);
+      expect(secondary!.jj!.repoDir).toBe(colocated!.jj!.repoDir);
+      expect(secondary!.jj!.storeGitDir).toBe(join(realMain, '.git'));
+      expect(secondary!.jj!.colocated).toBe(false);
+
+      const nonco = state.byId.get('noncojj');
+      expect(nonco).toBeDefined();
+      expect(isJjRepo(nonco!)).toBe(true);
+      expect(nonco!.jj!.storeGitDir).toBe(storeGit);
+      expect(nonco!.jj!.colocated).toBe(false);
+      expect(nonco!.gitDir).toBe(storeGit);
+
+      const fallback = state.byId.get('fallbackjj');
+      expect(fallback).toBeDefined();
+      expect(isJjRepo(fallback!)).toBe(true);
+      const realFallback = await realpath(fallbackDir);
+      expect(fallback!.jj!.storeGitDir).toBe(join(realFallback, '.jj', 'repo', 'store', 'git'));
+      expect(fallback!.jj!.colocated).toBe(false);
+
+      const plain = state.byId.get('plainjj');
+      expect(plain).toBeDefined();
+      expect(isJjRepo(plain!)).toBe(false);
+      expect(plain!.jj).toBeUndefined();
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 60000);
 });

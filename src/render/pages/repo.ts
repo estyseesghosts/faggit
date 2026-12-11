@@ -1,8 +1,9 @@
 /** Repo home, tree, blob, raw helpers, blame pages. */
-import type { AppState, Repo } from '../../context';
+import { isJjRepo, type AppState, type Repo } from '../../context';
 import { html, raw, safeUrl, encodePath } from '../html';
-import { repoLayout, repoPathItems, refData, diskBadgeFor, type RefData } from './common';
-import { pathBar, copyButton, refSelector, breadcrumbs, banner, avatar, languageBar, frag, kindBadges, remoteBadges, encodeRef } from '../components/common';
+import { repoLayout, repoPathItems, refData, refSelectorFor, diskBadgeFor, type RefData } from './common';
+import { pathBar, copyButton, refSelector, breadcrumbs, banner, avatar, languageBar, frag, kindBadges, remoteBadges, encodeRef, jjCommitBadges } from '../components/common';
+import { jjCommitMeta, jjStatusText, resolveJjRev, type JjCommitMeta } from '../../jj/meta';
 import { fileTable, sortEntries, type FileRow } from '../components/filetable';
 import { codeView } from '../components/codeview';
 import { blameView } from '../components/blameview';
@@ -126,6 +127,24 @@ async function cachedCommitCount(state: AppState, repo: Repo, ref: string, sha: 
   return n;
 }
 
+/** Resolves a jj rev (change id, bookmark, `@`…) to a commit id; falls back to the given ref. */
+async function resolveJjRef(repo: Repo, ref: string): Promise<string> {
+  if (!isJjRepo(repo) || ref === ':worktree' || !ref) return ref;
+  try {
+    return (await resolveJjRev(repo, ref)) ?? ref;
+  } catch { return ref; }
+}
+
+/** True when `jj status` text reports working-copy changes (not the clean message). */
+function jjStatusHasChanges(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (/Working copy changes:/.test(t)) return true;
+  if (/has no changes/i.test(t)) return false;
+  if (/conflicts? at the working copy/i.test(t)) return true;
+  return /^[MADRC?]{1,2}\s+\S/m.test(t);
+}
+
 /** Latest commit bar. */
 async function latestCommitBar(
   state: AppState, repo: Repo, ref: string, path: string, sha: string | null,
@@ -136,10 +155,14 @@ async function latestCommitBar(
     : (path ? await lastCommitTouching(repo, ref, path) : await getCommit(repo, ref));
   if (!c) return html``;
   const total = sha ? await cachedCommitCount(state, repo, ref, sha) : await countCommits(repo, ref);
+  let jjMeta: JjCommitMeta | undefined;
+  if (isJjRepo(repo)) {
+    try { jjMeta = (await jjCommitMeta(repo, [c.sha])).get(c.sha); } catch { jjMeta = undefined; }
+  }
   return html`<div class="latestcommit panelead">
 ${avatar(c.authorEmail, c.authorName, 24)}
 <div class="lcmeta">
-<a href="${base}/-/commit/${c.sha}">${c.subject}</a>
+<a href="${base}/-/commit/${c.sha}">${c.subject}</a> ${jjMeta ? jjCommitBadges(jjMeta) : ''}
 <span class="muted small">${c.authorName} · <time datetime="${new Date(c.committerDate * 1000).toISOString()}">${relTime(c.committerDate)}</time></span>
 </div>
 <span class="muted small">${total.toLocaleString()} commits</span>
@@ -215,18 +238,25 @@ async function resolveTreeSha(
 }
 
 /** Banner strip for the tree page. */
-function treeBanners(
+async function treeBanners(
   repo: Repo, base: string, isWorktree: boolean,
   head: Awaited<ReturnType<typeof headInfo>>, flags: RefData['flags'], dirtyCount: number,
-): Array<ReturnType<typeof html>> {
+): Promise<Array<ReturnType<typeof html>>> {
   const banners: Array<ReturnType<typeof html>> = [];
+  const jj = isJjRepo(repo);
   if (flags.operation) banners.push(banner('warn', html`${flags.operation}`));
   if (!isWorktree && head.unborn && !repo.isBare) {
     banners.push(banner('warn', html`Empty repository — no commits yet on <strong>${head.branch ?? 'HEAD'}</strong>. Remotes and paths are shown below.`));
   }
-  if (head.detached) banners.push(banner('info', html`Detached HEAD at <code>${head.sha ? shortSha(head.sha) : ''}</code>`));
+  if (head.detached && !jj) banners.push(banner('info', html`Detached HEAD at <code>${head.sha ? shortSha(head.sha) : ''}</code>`));
   if (flags.shallow) banners.push(banner('info', html`Shallow history — older commits are not available locally.`));
-  if (dirtyCount > 0 && !repo.isBare) {
+  if (jj) {
+    let statusText = '';
+    try { statusText = await jjStatusText(repo); } catch { statusText = ''; }
+    if (jjStatusHasChanges(statusText)) {
+      banners.push(banner('warn', html`Working copy @ has changes - <a href="${base}/-/status">view status</a>`));
+    }
+  } else if (dirtyCount > 0 && !repo.isBare) {
     banners.push(banner('warn', html`${dirtyCount} uncommitted change${dirtyCount === 1 ? '' : 's'} — <a href="${base}/-/status">view status</a> · <a href="${base}/-/tree/%3Aworktree/">browse working tree</a>`));
   }
   return banners;
@@ -293,12 +323,21 @@ async function treeRefBar(
   const branches = rd.branches;
   const tags = rd.tags;
   const remotes = rd.remotes;
-  const refNames = [...branches.map((b) => b.short), ...tags.map((t) => t.short), ...((await listRefs(repo, 'refs/remotes')).map((r) => r.short))];
+  const jj = isJjRepo(repo);
+  const refNames = jj
+    ? []
+    : [...branches.map((b) => b.short), ...tags.map((t) => t.short), ...((await listRefs(repo, 'refs/remotes')).map((r) => r.short))];
   const extraRefs = repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }];
   const currentLabel = isWorktree ? ':worktree' : ref;
+  const selector = jj
+    ? refSelectorFor(repo, rd, currentLabel, 'tree')
+    : refSelector(repo.id, currentLabel, refNames, extraRefs, 'tree');
+  const countsLine = jj
+    ? html`<span class="muted small"><a href="${base}/-/bookmarks">${rd.counts.bookmarks ?? 0} bookmarks</a> · <a href="${base}/-/tags">${tags.length} tags</a></span>`
+    : html`<span class="muted small"><a href="${base}/-/branches">${branches.length} branches</a> · <a href="${base}/-/tags">${tags.length} tags</a></span>`;
   return html`<div class="refbar">
-<span class="toolgroup">${refSelector(repo.id, currentLabel, refNames, extraRefs, 'tree')}
-<span class="muted small"><a href="${base}/-/branches">${branches.length} branches</a> · <a href="${base}/-/tags">${tags.length} tags</a></span></span>
+<span class="toolgroup">${selector}
+${countsLine}</span>
 <span class="toolsep" aria-hidden="true"></span>
 <span class="toolgroup"><button type="button" class="btn" data-finder-open data-repo="${escapeRepoId(repo.id)}" data-ref="${ref}">Go to file (t)</button>
 <details class="codedropdown"><summary class="btn">Code ▾</summary>
@@ -341,12 +380,13 @@ export async function treePage(
 ): Promise<string> {
   const isWorktree = ref === ':worktree';
   const base = `/${escapeRepoId(repo.id)}`;
+  if (!isWorktree) ref = await resolveJjRef(repo, ref);
   const head = await headInfo(repo);
   const rd = await refData(state, repo, isWorktree ? (head.branch ?? null) : ref);
   const def = rd.def;
   const sha = await resolveTreeSha(repo, ref, isWorktree, head);
   const statusEntries = (!repo.isBare && repo.worktreePath) ? await getStatus(repo) : [];
-  const banners = treeBanners(repo, base, isWorktree, head, rd.flags, statusEntries.length);
+  const banners = await treeBanners(repo, base, isWorktree, head, rd.flags, statusEntries.length);
   const includeIgnored = params.get('ignored') === '1';
   const loadedRows = await loadTreeRows(state, repo, ref, dirPath, sha, isWorktree, includeIgnored, statusEntries, head);
   if (loadedRows === null) return repoLayout(state, repo, repo.id, 'code', html`<div class="box muted">Bare repository — no ref selected.</div>`);
@@ -534,6 +574,7 @@ interface BlobToolbarInput {
   remoteFileUrl: string | null;
   notPushed: boolean;
   text: string;
+  refSelectorHtml: ReturnType<typeof html>;
 }
 
 /** Worktree blob load; returns the finished page string on early-exit paths. */
@@ -739,12 +780,12 @@ async function blobMainBody(input: BlobMainBodyInput): Promise<ReturnType<typeof
 
 /** Blob toolbar (view toggle, ref selector, blame/raw/download actions). */
 function blobToolbar(input: BlobToolbarInput): ReturnType<typeof html> {
-  const { repo, ref, relPath, base, refNames, hasPreview, showPreview, sha, isWorktree, remoteFileUrl, notPushed, text } = input;
+  const { ref, relPath, base, hasPreview, showPreview, sha, isWorktree, remoteFileUrl, notPushed, text, refSelectorHtml } = input;
   const segLinks = (v: string): string => `${base}/-/blob/${encodeRef(ref)}/${encodePath(relPath)}?view=${v}`;
   const seg = (label: string, v: string, active: boolean): ReturnType<typeof html> => html`<a class="seg ${active ? 'active' : ''}" href="${segLinks(v)}">${label}</a>`;
   return html`<div class="blobbar">
 ${hasPreview ? html`<span class="segmented" role="group" aria-label="View">${seg('Preview', 'preview', showPreview)}${seg('Code', 'code', !showPreview)}</span>` : ''}
-<span class="toolgroup">${refSelector(repo.id, ref, refNames, repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blob')}</span>
+<span class="toolgroup">${refSelectorHtml}</span>
 <span class="toolsep" aria-hidden="true"></span>
 <span class="toolgroup"><a class="btn" href="${base}/-/blame/${encodeRef(ref)}/${encodePath(relPath)}">Blame</a>
 <button type="button" class="btn" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button></span>
@@ -764,9 +805,13 @@ export async function blobPage(
 ): Promise<string> {
   const isWorktree = ref === ':worktree';
   const base = `/${escapeRepoId(repo.id)}`;
+  if (!isWorktree) ref = await resolveJjRef(repo, ref);
   const head = await headInfo(repo);
   const rd = await refData(state, repo);
   const refNames = [...rd.branches.map((b) => b.short), ...rd.tags.map((t) => t.short)];
+  const blobRefSelector = isJjRepo(repo)
+    ? refSelectorFor(repo, rd, ref, 'blob')
+    : refSelector(repo.id, ref, refNames, repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blob');
   const sha = isWorktree ? head.sha : await verifyCommit(repo, ref);
   const ext = extOf(relPath);
   const loaded = isWorktree
@@ -793,7 +838,7 @@ export async function blobPage(
   const body = html`
 <div class="pagehead">${breadcrumbs(repo.id, 'blob', ref, relPath)} ${kindBadges(repo)}</div>
 ${meta.last ? html`<div class="latestcommit panelead">${avatar(meta.last.authorEmail, meta.last.authorName, 24)} <a href="${base}/-/commit/${meta.last.sha}">${meta.last.subject}</a> <span class="muted small">${meta.last.authorName} · ${relTime(meta.last.committerDate)} · ${meta.fileContribCount} contributors</span></div>` : ''}
-${blobToolbar({ repo, ref, relPath, base, refNames, hasPreview, showPreview, sha, isWorktree, remoteFileUrl, notPushed, text })}
+${blobToolbar({ repo, ref, relPath, base, refNames, hasPreview, showPreview, sha, isWorktree, remoteFileUrl, notPushed, text, refSelectorHtml: blobRefSelector })}
 <div class="treelayout" id="tree-layout" data-panes>
 ${treeSidebar(repo, ref, relPath)}
 <div class="treemain">${mainBody}</div>
@@ -900,6 +945,7 @@ export async function blamePage(
 ): Promise<string> {
   const isWorktree = ref === ':worktree';
   const base = `/${escapeRepoId(repo.id)}`;
+  if (!isWorktree) ref = await resolveJjRef(repo, ref);
   const ignore = params.get('ignore') !== '0';
   let lines: Awaited<ReturnType<typeof blame>>;
   if (isWorktree) {
@@ -927,7 +973,7 @@ export async function blamePage(
 <div class="pagehead">${breadcrumbs(repo.id, 'blame', ref, relPath)}</div>
 <div class="blobbar">
 <span class="toolgroup"><a class="btn" href="${base}/-/blob/${encodeRef(ref)}/${encodePath(relPath)}">Code</a>
-${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blame')}</span>
+${isJjRepo(repo) ? refSelectorFor(repo, rd, ref, 'blame') : refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blame')}</span>
 <span class="toolsep" aria-hidden="true"></span>
 <span class="toolgroup"><a class="btn" href="${base}/-/blame/${encodeRef(ref)}/${encodePath(relPath)}?ignore=${ignore ? '0' : '1'}">${ignore ? 'Show ignored revisions' : 'Apply .git-blame-ignore-revs'}</a>
 <span class="muted small">${lines.length} lines</span></span>

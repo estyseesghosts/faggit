@@ -12,6 +12,7 @@ import { renderMarkdown } from '../markdown';
 import { runGit } from '../../git/exec';
 import { targetOf } from '../../git/repo';
 import { worktreeList } from '../../git/local';
+import { jjBookmarks, jjCommitMeta, jjHead, type JjBookmark } from '../../jj/meta';
 
 function parseAheadBehind(ab: string): { ahead: number; behind: number } | null {
   const m = /^(\d+) (\d+)$/.exec(ab.trim());
@@ -115,6 +116,88 @@ ${segTabBar([
 <form method="get" class="toolbar"><input type="hidden" name="tab" value="${tab}"><label class="field"><span>Search:</span><input name="q" value="${q}" placeholder="Branch name…" aria-label="Search branches"></label><button type="submit">Search</button></form>
 ${bodyContent}`;
   return repoLayout(state, repo, 'Branches', 'branches', body);
+}
+
+/** Display name for a bookmark: `name`, `name@remote`, plus `??` when conflicted (jj notation). */
+function bookmarkDisplayName(b: JjBookmark): string {
+  const baseName = b.remote ? `${b.name}@${b.remote}` : b.name;
+  return b.conflicted ? `${baseName}??` : baseName;
+}
+
+/** Ids identifying the jj working-copy head (`@`), whatever shape `jjHead` returns. */
+function jjHeadIds(head: unknown): string[] {
+  if (typeof head === 'string') return head ? [head] : [];
+  if (typeof head === 'object' && head !== null) {
+    const ids: string[] = [];
+    if ('commitId' in head && typeof head.commitId === 'string' && head.commitId) ids.push(head.commitId);
+    if ('changeId' in head && typeof head.changeId === 'string' && head.changeId) ids.push(head.changeId);
+    if ('id' in head && typeof head.id === 'string' && head.id) ids.push(head.id);
+    return ids;
+  }
+  return [];
+}
+
+/** Bookmarks page (jj equivalent of the branches page). */
+export async function bookmarksPage(state: AppState, repo: Repo, params: URLSearchParams): Promise<string> {
+  const base = `/${escapeRepoId(repo.id)}`;
+  if (!repo.jj) {
+    return repoLayout(state, repo, 'Bookmarks', 'bookmarks', html`<div class="box muted">Bookmarks are a Jujutsu (jj) concept. This repository is a plain git repository — see <a href="${base}/-/branches">Branches</a>.</div>`);
+  }
+  const tabParam = params.get('tab') ?? params.get('view') ?? 'all';
+  const tab = tabParam === 'local' || tabParam === 'remote' ? tabParam : 'all';
+  const qInput = params.get('q') ?? '';
+  const q = qInput.toLowerCase();
+  const allBookmarks = await jjBookmarks(repo);
+  const head = await jjHead(repo);
+  const headIds = new Set(jjHeadIds(head));
+  const targets = [...new Set(allBookmarks.map((b) => b.target).filter((t) => t !== ''))];
+  const targetMetas = await jjCommitMeta(repo, targets);
+  const filtered = allBookmarks.filter((b) => {
+    if (tab === 'local' && b.remote !== null) return false;
+    if (tab === 'remote' && b.remote === null) return false;
+    if (!q) return true;
+    const haystack = `${b.name} ${b.remote ?? ''} ${bookmarkDisplayName(b)}`.toLowerCase();
+    return haystack.includes(q);
+  });
+  const shown = [...filtered].sort((a, b) => {
+    const byName = a.name.localeCompare(b.name);
+    if (byName !== 0) return byName;
+    if (a.remote === null && b.remote !== null) return -1;
+    if (a.remote !== null && b.remote === null) return 1;
+    return (a.remote ?? '').localeCompare(b.remote ?? '');
+  });
+  const isTracked = (b: JjBookmark): boolean =>
+    b.tracked || allBookmarks.some((o) => o.name === b.name && o.remote !== null && o.tracked);
+  const rows = shown.map((b) => {
+    const meta = b.target ? targetMetas.get(b.target) : undefined;
+    const isHead = (b.target !== '' && headIds.has(b.target))
+      || meta?.workingCopy === true
+      || (meta !== undefined && headIds.has(meta.changeId));
+    const tracked = isTracked(b);
+    const targetHtml = b.target
+      ? html`${meta ? html`<code>${meta.changeId}</code> ` : ''}<a href="${base}/-/commit/${b.target}"><code>${shortSha(b.target)}</code></a>`
+      : html`<span class="muted">—</span>`;
+    return html`<tr class="tablerow">
+<td><strong>${bookmarkDisplayName(b)}</strong>
+${isHead ? html` <span class="badge">@</span>` : ''}
+${b.conflicted ? html` <span class="badge conflict">conflicted</span>` : ''}
+</td>
+<td>${targetHtml}</td>
+<td>${b.remote ? html`<code>${b.remote}</code>` : html`<span class="muted small">local</span>`}</td>
+<td>${tracked ? html`<span class="badge tracked">tracked</span>` : html`<span class="muted small">untracked</span>`}</td>
+<td>${b.conflicted ? html`<span class="badge conflict">${bookmarkDisplayName(b)}</span>` : html`<span class="muted">—</span>`}</td>
+</tr>`;
+  });
+  const body = html`
+<div class="pagehead"><h1>Bookmarks</h1></div>
+${segTabBar([
+    { key: 'local', label: 'Local', href: `${base}/-/bookmarks?tab=local` },
+    { key: 'remote', label: 'Remote', href: `${base}/-/bookmarks?tab=remote` },
+    { key: 'all', label: 'All', href: `${base}/-/bookmarks?tab=all` },
+  ], tab, 'Bookmarks')}
+<form method="get" class="toolbar"><input type="hidden" name="tab" value="${tab}"><label class="field"><span>Search:</span><input name="q" value="${qInput}" placeholder="Bookmark name…" aria-label="Search bookmarks"></label><button type="submit">Search</button></form>
+<table class="datatable"><thead><tr><th>Bookmark</th><th>Target</th><th>Remote</th><th>Tracking</th><th>Conflict</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="5" class="muted">No bookmarks.</td></tr>`}</tbody></table>`;
+  return repoLayout(state, repo, 'Bookmarks', 'bookmarks', body);
 }
 
 /** Sort tags descending by creatordate (newest first). Version-aware

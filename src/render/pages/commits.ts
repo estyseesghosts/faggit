@@ -1,13 +1,14 @@
 /** Commits list, commit detail, compare. */
 import type { AppState, Repo } from '../../context';
-import { html, safeUrl, encodePath } from '../html';
-import { repoLayout, repoPathItems, refData } from './common';
-import { commitRow, commitGroup, graphSvg, copyButton, refSelector, pager, signatureBadge, encodeRef, avatar } from '../components/common';
+import { html, safeUrl, encodePath, type Html } from '../html';
+import { jjCommitMeta, jjEvolog, resolveJjRev, type JjEvologEntry } from '../../jj/meta';
+import { repoLayout, repoPathItems, refData, refSelectorFor } from './common';
+import { commitRow, commitGroup, graphSvg, copyButton, refSelector, pager, signatureBadge, encodeRef, avatar, jjCommitBadges, banner } from '../components/common';
 import { listCommits, getCommit, countCommits, type CommitInfo } from '../../git/log';
 import { verifyCommit, aheadBehind, containingRefs, isContained } from '../../git/refs';
 import { diffCommit, diffTree, combinedPatch } from '../../git/diff';
 import { diffView } from '../components/diffview';
-import { relTime, fmtDate, shortSha } from '../time';
+import { relTime, fmtDate, shortSha, timeEl } from '../time';
 import { escapeRepoId } from '../../git/repo';
 import { getRemotes, webUrls } from '../../git/remotes';
 import { hljsLangForFile } from './repo';
@@ -22,6 +23,20 @@ function groupCommits(commits: CommitInfo[]): Array<[string, CommitInfo[]]> {
     const list = groups.get(label) ?? []; list.push(c); groups.set(label, list);
   }
   return [...groups.entries()];
+}
+
+/** Epoch seconds for an evolog entry time (epoch number, Date, or ISO string). */
+function evologTimestamp(time: JjEvologEntry['time']): number {
+  const raw: unknown = time;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw instanceof Date) return Math.floor(raw.getTime() / 1000);
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+  }
+  return 0;
 }
 
 /** Commits shown per page. */
@@ -105,10 +120,14 @@ export async function commitsPage(
     commits = await listCommits(repo, { ref, ...filterOpts, limit: COMMITS_PAGE_SIZE, skip });
   }
   const total = (!author && !grepQ && !since && !until && !pickaxe && !regexG) ? await countCommits(repo, ref, relPath || undefined) : null;
+  const metas = repo.jj ? await jjCommitMeta(repo, commits.map((c) => c.sha)) : null;
   const groups = groupCommits(commits);
   const graphHtml = graph && commits.length ? html`<div class="graphwrap">${graphSvg(commits)}</div>` : '';
   const rowsByGroup = groups.map(([label, list]) =>
-    commitGroup(label, list.map((c) => commitRow(repo, c, graph ? { graphLane: 0 } : {}))));
+    commitGroup(label, list.map((c) => commitRow(repo, c, {
+      ...(graph ? { graphLane: 0 } : {}),
+      jjMeta: metas?.get(c.sha),
+    }))));
   const inCursorMode = cursorSkip !== null || Boolean(after);
   const olderHref = commits.length === COMMITS_PAGE_SIZE ? (() => {
     const p = new URLSearchParams(params);
@@ -153,7 +172,7 @@ export async function commitsPage(
 </form>`;
   const body = html`
 <div class="pagehead"><h1>Commits ${relPath ? html`<span class="muted">· ${relPath}</span>` : ''}</h1>
-${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], [], 'commits')}
+${repo.jj ? refSelectorFor(repo, rd, ref, 'commits') : refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], [], 'commits')}
 <a class="btn small spanauto" href="${base}/-/graph/${encodeRef(ref)}">Graph view</a>
 </div>
 ${form}
@@ -167,13 +186,17 @@ export async function commitPage(
   state: AppState, repo: Repo, shaInput: string, params: URLSearchParams,
 ): Promise<string> {
   const base = `/${escapeRepoId(repo.id)}`;
-  const sha = await verifyCommit(repo, shaInput) ?? (await (async () => {
+  const jjSha = repo.jj ? await resolveJjRev(repo, shaInput) : null;
+  const sha = jjSha ?? await verifyCommit(repo, shaInput) ?? (await (async () => {
     const r = await runGit(targetOf(repo), ['rev-parse', '--verify', '--end-of-options', `${shaInput}^{object}`]);
     return r.ok ? r.text.trim() : null;
   })());
   if (!sha) return repoLayout(state, repo, 'Commit', 'commits', html`<div class="box muted">Commit not found: ${shaInput}</div>`);
   const c = await getCommit(repo, sha);
   if (!c) return repoLayout(state, repo, 'Commit', 'commits', html`<div class="box muted">Commit not found.</div>`);
+  const jjMetaMap = repo.jj ? await jjCommitMeta(repo, [sha]) : null;
+  const jjMeta = jjMetaMap?.get(sha) ?? (jjMetaMap ? [...jjMetaMap.values()][0] : undefined);
+  const evolog: JjEvologEntry[] = repo.jj ? await jjEvolog(repo, sha, 20) : [];
   // Notes
   const notesR = await runGit(targetOf(repo), ['log', '-1', '--notes', '--format=%N', sha]);
   const notes = notesR.ok ? notesR.text.trim() : '';
@@ -204,6 +227,15 @@ export async function commitPage(
   const parentLinks = c.parents.map((p, i) => html`<a href="${base}/-/commit/${p}"><code>${shortSha(p)}</code></a>${i < c.parents.length - 1 ? ', ' : ''}`);
   const bodyText = c.body.trim();
   const bodyRest = bodyText.startsWith(c.subject) ? bodyText.slice(c.subject.length).trim() : bodyText;
+  const evologSection: Html = repo.jj ? html`<section class="panesection evolog"><h3>Versions of this change (evolog)</h3>
+${evolog.length ? html`<table class="datatable"><thead><tr><th>Version</th><th>Change</th><th>Description</th><th>Time</th><th>Operation</th></tr></thead><tbody>${evolog.map((e) => html`<tr class="tablerow">
+<td><a href="${base}/-/commit/${e.commitId}"><code>${shortSha(e.commitId)}</code></a></td>
+<td><code>${e.changeId}</code></td>
+<td>${e.description.trim() || '(no description)'}</td>
+<td>${timeEl(evologTimestamp(e.time))}</td>
+<td><span class="muted small">${e.operation || '—'}</span></td>
+</tr>`)}</tbody></table>` : html`<div class="box muted">No earlier versions recorded.</div>`}
+</section>` : html``;
   const body = html`
 <div class="commithead box">
 <h1>${c.subject}</h1>
@@ -212,16 +244,19 @@ ${bodyRest ? html`<pre class="commitbodytext">${bodyRest}</pre>` : ''}
 ${avatar(c.authorEmail, c.authorName, 20)} ${c.authorName} authored <time datetime="${new Date(c.authorDate * 1000).toISOString()}">${fmtDate(c.authorDate)} (${relTime(c.authorDate)})</time>
 ${c.committerEmail !== c.authorEmail ? html` · ${avatar(c.committerEmail, c.committerName, 16)} ${c.committerName} committed <time datetime="${new Date(c.committerDate * 1000).toISOString()}">${fmtDate(c.committerDate)}</time>` : ''}
 ${signatureBadge(c.signature)}
+${jjMeta ? jjCommitBadges(jjMeta) : ''}
 </div>
 <div class="metarow">
 <span>Parents: ${c.parents.length ? parentLinks : html`<span class="muted">root commit (no parent)</span>`} (${c.parents.length} parent${c.parents.length === 1 ? '' : 's'})</span>
 <span><code>${c.sha}</code> ${copyButton(c.sha)}</span>
+${jjMeta ? html`<span>Change: <code>${jjMeta.changeId}</code> ${copyButton(jjMeta.changeId)}</span>` : ''}
 ${describe ? html`<span class="muted">${describe}</span>` : ''}
 <span class="toolgroup"><a class="btn small" href="${base}/-/tree/${sha}/">Browse files</a>
 <a class="btn small" href="${base}/-/commit/${sha}.patch">.patch</a>
 <a class="btn small" href="${base}/-/commit/${sha}.diff">.diff</a></span>
 ${remoteCommitUrl ? html`<a class="btn small" href="${safeUrl(remoteCommitUrl)}">View on remote</a>` : notPushed ? html`<span class="muted small">not pushed to remote</span>` : ''}
 </div>
+${jjMeta?.conflicted ? banner('warn', html`This commit contains conflicts - jj stores them in the commit; descendants inherit them.`) : ''}
 <div class="muted small">Contained in: ${contained.length ? contained.map((x) => html`<span class="badge">${x.replace(/^refs\/(heads|tags)\//, '')}</span>`) : html`<span data-frag-contained="${sha}">not on any branch</span>`}</div>
 ${notes ? html`<section class="panesection notes"><h3>Notes</h3><pre>${notes}</pre></section>` : ''}
 ${isMerge ? html`<div class="mergetoggle">Merge diff:
@@ -230,6 +265,7 @@ ${c.parents.map((p, i) => html`<a href="${base}/-/commit/${sha}?parent=${i}">par
 <a href="${base}/-/commit/${sha}?parent=cc">combined</a>
 </div>` : ''}
 </div>
+${evologSection}
 ${combined ? html`<pre class="diffraw">${combined.slice(0, state.config.maxDiffBytes)}</pre>` : diffView(repo, files, { ctxTag: sha, split, whitespace, viewNewRef: sha, viewOldRef: c.parents[0] ?? null, langForFile: (fpath) => hljsLangForFile(fpath) })}`;
   const wt = repo.worktreePath ? `git -C ${repo.worktreePath} show ${sha}` : `git --git-dir=${repo.gitDir} show ${sha}`;
   const pathItems = repoPathItems(repo, { middle: [{ label: 'Show command', text: wt }] });
