@@ -8,12 +8,11 @@ import { defaultBranch, verifyCommit } from '../../git/refs';
 import { listCommits } from '../../git/log';
 import { languageBar, frag, avatar } from '../components/common';
 import { fmtDate, relTime } from '../time';
-import { escapeRepoId } from '../../git/repo';
+import { escapeRepoId, fingerprint } from '../../git/repo';
+import { approxBytes } from '../../cache';
 
 /** Seconds in a week, for weekly bucketing. */
 const WEEK_SECONDS = 7 * 86400;
-/** Per-author commit cap for the contributors page (chart + table share one fetch). */
-const CONTRIBUTOR_COMMIT_LIMIT = 10000;
 /** Commits scanned for the insights activity summary. */
 const INSIGHTS_ACTIVITY_LIMIT = 5000;
 
@@ -100,12 +99,6 @@ export async function contributorsPage(state: AppState, repo: Repo, refParam: st
   const ref = refParam ?? def;
   const sha = await verifyCommit(repo, ref);
   const contribs = sha ? await contributors(repo, sha) : [];
-  // One commit fetch per author, shared by the weekly chart and the
-  // first/last table columns (previously fetched twice at different caps).
-  const rowsByEmail = new Map<string, Awaited<ReturnType<typeof listCommits>>>();
-  for (const c of contribs) {
-    rowsByEmail.set(c.email, await listCommits(repo, { ref, limit: CONTRIBUTOR_COMMIT_LIMIT, author: c.email }).catch(() => []));
-  }
   const palette = ['#0969da', '#8250df', '#1a7f37', '#bc4c00', '#bf3989', '#57606a', '#9a6700', '#0a3069', '#cf222e', '#1f883d'];
   let chart: ReturnType<typeof html> = html``;
   if (sha && contribs.length) {
@@ -114,15 +107,7 @@ export async function contributorsPage(state: AppState, repo: Repo, refParam: st
     const allWeeks = new Set<number>();
     const nowWeek = Math.floor(Date.now() / 1000 / WEEK_SECONDS) * WEEK_SECONDS;
     for (let i = 0; i < 52; i++) allWeeks.add(nowWeek - i * WEEK_SECONDS);
-    for (const c of top) {
-      const rows = rowsByEmail.get(c.email) ?? [];
-      const m = new Map<number, number>();
-      for (const r of rows) {
-        const w = Math.floor(r.committerDate / WEEK_SECONDS) * WEEK_SECONDS;
-        m.set(w, (m.get(w) ?? 0) + 1);
-      }
-      weekMap.set(c.email, m);
-    }
+    for (const c of top) weekMap.set(c.email, c.weeks);
     const weeks = [...allWeeks].sort((a, b) => a - b);
     const totals = weeks.map((w) => top.reduce((sum, c) => sum + (weekMap.get(c.email)?.get(w) ?? 0), 0));
     const max = Math.max(1, ...totals);
@@ -140,10 +125,7 @@ export async function contributorsPage(state: AppState, repo: Repo, refParam: st
     });
     chart = html`<section class="panesection"><h2>Commits per week</h2><svg width="420" height="92" viewBox="0 0 420 92" role="img" aria-label="Contributors per week">${rects}</svg></section>`;
   }
-  const tableRows = contribs.map((c) => {
-    const dates = (rowsByEmail.get(c.email) ?? []).map((r) => r.committerDate).sort((a, b) => a - b);
-    return html`<tr><td>${avatar(c.email, c.name, 20)}</td><td>${c.name} <span class="muted small">&lt;${c.email}&gt;</span></td><td>${c.commits}</td><td>${dates[0] ? fmtDate(dates[0]) : '—'}</td><td>${dates.length ? fmtDate(dates[dates.length - 1]) : '—'}</td></tr>`;
-  });
+  const tableRows = contribs.map((c) => html`<tr><td>${avatar(c.email, c.name, 20)}</td><td>${c.name} <span class="muted small">&lt;${c.email}&gt;</span></td><td>${c.commits}</td><td>${c.first ? fmtDate(c.first) : '—'}</td><td>${c.last ? fmtDate(c.last) : '—'}</td></tr>`);
   const body = html`<div class="pagehead"><h1>Contributors</h1></div>
 ${insightsTabs(`/${escapeRepoId(repo.id)}`, 'contributors')}
 ${chart}
@@ -199,17 +181,48 @@ export async function codeFrequencyFragment(repo: Repo, ref: string): Promise<st
   return `<svg width="620" height="140" viewBox="0 0 620 140" role="img" aria-label="Code frequency"><line x1="0" y1="70" x2="620" y2="70" stroke="var(--border)"/>${rects}</svg><div class="muted small">${data.length} weeks · green additions above axis, red deletions below.</div>`;
 }
 
+/** Cached commit fields for the global activity feed (the Repo is added by the caller). */
+interface RecentCommit { sha: string; subject: string; date: number; author: string; email: string }
+
+/** True for values shaped like a persisted RecentCommit. */
+function isRecentCommit(value: unknown): value is RecentCommit {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const o = value as Record<string, unknown>;
+  return typeof o['sha'] === 'string' && typeof o['subject'] === 'string'
+    && typeof o['date'] === 'number' && Number.isFinite(o['date'])
+    && typeof o['author'] === 'string' && typeof o['email'] === 'string';
+}
+
+/** True for arrays of RecentCommit. */
+function isRecentCommitList(value: unknown): value is RecentCommit[] {
+  return Array.isArray(value) && value.every(isRecentCommit);
+}
+
+/** Commits from the last 30 days for one repo, cached by repo fingerprint. */
+async function recentCommits(state: AppState, repo: Repo): Promise<RecentCommit[]> {
+  const fp = await fingerprint(state, repo);
+  const key = `recent:${repo.id}:${fp}`;
+  const cached = state.cache.getValidated(key, isRecentCommitList);
+  if (cached) return cached;
+  const commits = await listCommits(repo, { ref: '--all', limit: 200, allRefs: true, since: '30.days.ago' }).catch(() => []);
+  const value: RecentCommit[] = commits.map((c) => ({
+    sha: c.sha, subject: c.subject, date: c.committerDate, author: c.authorName, email: c.authorEmail,
+  }));
+  state.cache.set(key, value, approxBytes(value));
+  return value;
+}
+
 /** Global activity /_/activity. */
 export async function globalActivityPage(state: AppState, params: URLSearchParams): Promise<string> {
   const mine = params.get('mine') === '1';
   const dateFilter = params.get('date') ?? '';
   const all: Array<{ repo: Repo; sha: string; subject: string; date: number; author: string; email: string }> = [];
   for (const repo of state.repos) {
-    const commits = await listCommits(repo, { ref: '--all', limit: 200, allRefs: true, since: '30.days.ago' }).catch(() => []);
+    const commits = await recentCommits(state, repo);
     for (const c of commits) {
-      if (mine && state.meEmails.length && !state.meEmails.map((e) => e.toLowerCase()).includes(c.authorEmail.toLowerCase())) continue;
-      if (dateFilter && new Date(c.committerDate * 1000).toISOString().slice(0, 10) !== dateFilter) continue;
-      all.push({ repo, sha: c.sha, subject: c.subject, date: c.committerDate, author: c.authorName, email: c.authorEmail });
+      if (mine && state.meEmails.length && !state.meEmails.map((e) => e.toLowerCase()).includes(c.email.toLowerCase())) continue;
+      if (dateFilter && new Date(c.date * 1000).toISOString().slice(0, 10) !== dateFilter) continue;
+      all.push({ repo, sha: c.sha, subject: c.subject, date: c.date, author: c.author, email: c.email });
     }
   }
   all.sort((a, b) => b.date - a.date);

@@ -33,8 +33,12 @@ export function gpgExists(): boolean {
 }
 
 /** Builds log format string. */
-function logFormat(withBody: boolean): string {
-  const fields = ['%H', '%P', '%an', '%ae', '%at', '%cn', '%ce', '%ct', '%s', '%D', gpgExists() ? '%G?' : '%x2d'];
+function logFormat(withBody: boolean, withSignature: boolean): string {
+  const fields = ['%H', '%P', '%an', '%ae', '%at', '%cn', '%ce', '%ct', '%s', '%D'];
+  // %G? makes git verify each commit's GPG signature: ~0.5 ms per commit when
+  // gpg is installed (2.8 s for 5 000 commits vs 25 ms without). Only the
+  // single-commit detail view needs it, so it is opt-in per listing.
+  if (withSignature && gpgExists()) fields.push('%G?');
   if (withBody) fields.push('%B');
   return fields.join(`%x1f`) + `%x1e`;
 }
@@ -96,6 +100,8 @@ export interface LogOptions {
   noMerges?: boolean;
   follow?: boolean;
   withBody?: boolean;
+  /** Verify GPG signatures per commit (expensive; use only for single commits). */
+  withSignature?: boolean;
   topoOrder?: boolean;
   allRefs?: boolean;
   afterSha?: string;
@@ -103,7 +109,7 @@ export interface LogOptions {
 
 /** Lists commits. */
 export async function listCommits(repo: Repo, opts: LogOptions): Promise<CommitInfo[]> {
-  const args: string[] = ['log', `--format=${logFormat(opts.withBody ?? false)}`, '-z'];
+  const args: string[] = ['log', `--format=${logFormat(opts.withBody ?? false, opts.withSignature ?? false)}`, '-z'];
   if (opts.topoOrder) args.push('--topo-order');
   args.push(`--max-count=${opts.limit ?? 50}`);
   if (opts.skip) args.push(`--skip=${opts.skip}`);
@@ -148,7 +154,7 @@ export async function countCommits(repo: Repo, ref: string, path?: string): Prom
 
 /** Single commit by sha/rev. */
 export async function getCommit(repo: Repo, rev: string): Promise<CommitInfo | null> {
-  const rows = await listCommits(repo, { ref: rev, limit: 1, withBody: true });
+  const rows = await listCommits(repo, { ref: rev, limit: 1, withBody: true, withSignature: true });
   return rows[0] ?? null;
 }
 
