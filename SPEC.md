@@ -578,9 +578,13 @@ missing object in partial clone, timeout).
 - Header: "N repositories" in root `<root path + copy>`, Rescan button, last
   scan time.
 - Contribution heatmap (52 weeks × 7 days) of commits authored by `git config
-  --global user.email` (and any `--me` emails) across all repos (`log --all
-  --author=… --since=1.year --format=%ct`), with per-day tooltip and click →
-  `/_/activity?date=`.
+  --global user.email` (and any `--me` emails) across all repos, with per-day
+  tooltip and click → `/_/activity?date=`. One bounded `git log --all`
+  walk per repo yields both the heatmap and the Mine count; the result is
+  cached per repo by fingerprint (and persisted, §14). When a repo's activity
+  is not cached yet the page renders immediately and the heatmap and Mine
+  count load lazily from `/_/frag/homeactivity` (`?part=count` for the
+  number), so the page never blocks on a history sweep.
 - Sidebar filters as a window-local source list with section titles and counts:
   **Scope** (All · Mine · Has remote · Local only), **State** (Dirty ·
   Ahead/behind upstream · Bare · Shallow · Archived; matched by `--archived`
@@ -930,7 +934,8 @@ card on Activity, and the weekly chart plus author table on Contributors.
   entry shows lines · bytes · files), tables with lines, bytes and file counts.
 - **Contributors**: commits per week per author (top 20), stacked area or small
   multiples (SVG rendered server-side, no chart lib); table with commits,
-  first/last commit date; mailmap-aware.
+  first/last commit date; mailmap-aware. Chart and table both come from one
+  contributors walk (no per-author history walk).
 - **Activity**: 52-week commit bars; day-of-week × hour punch card.
 - **Code frequency**: weekly additions/deletions from `log --numstat
   --format=%ct --no-renames <ref>` (merges excluded). Expensive → fragment,
@@ -1040,7 +1045,7 @@ requests.
 | Cache | Key | Invalidation |
 |---|---|---|
 | Object-derived (commit info, tree listings, blob metadata, diffs, blame, language stats, file lists, last-commit-per-entry, insights) | object/commit sha (+ params) | never (LRU eviction only) |
-| Repo state (branch list, tags, ahead/behind, HEAD state, summaries, sparklines, contributors-at-HEAD) | repo id + **fingerprint** | fingerprint change |
+| Repo state (branch list, tags, ahead/behind, HEAD state, summaries, sparklines, Home activity, recent activity feed, contributors-at-HEAD) | repo id + **fingerprint** | fingerprint change |
 | Working tree (`status`, `:worktree` listings) | repo id | TTL 2 s |
 | Discovery | — | rescan |
 
@@ -1049,10 +1054,10 @@ requests.
   `FETCH_HEAD`). Memoized per repo for 2 s.
 - LRU size by approximate bytes (default 256 MiB).
 - **Optional warm cache** (`--cache-dir`, default `~/.cache/gitshelf`,
-  `--no-disk-cache` to disable): persists repo summaries only
-  (`summary:` keys in `warm.json`) as JSON on exit and periodically;
-  loaded at startup, where the key embeds the repo fingerprint so
-  stale entries simply miss. Object-keyed stats are **not** persisted;
+  `--no-disk-cache` to disable): persists repo summaries and Home activity
+  (`summary:` and `home:` keys in `warm.json`) as JSON on exit and
+  periodically; loaded at startup, where the key embeds the repo fingerprint
+  so stale entries simply miss. Object-keyed stats are **not** persisted;
   they stay in the in-memory LRU only. Never inside root.
 
 ### 14.1 `cat-file` pool
@@ -1210,8 +1215,9 @@ timing rows above; not enforced by an automated perf test.)
   write, multi-pack-index write, config (set/unset)`.
 - Do not run `git lfs` at all, and do not let filters run (`--no-filters`,
   `--no-textconv`).
-- Do not use `git log --show-signature` in list views (spawns gpg per commit);
-  use `%G?` only, and only when gpg exists.
+- Do not use `git log --show-signature` in list views (spawns gpg per commit).
+  `%G?` also makes git verify every commit's signature (~0.5 ms per commit), so
+  use it only for single-commit detail views, never for lists.
 - Do not call `rev-list` per branch for ahead/behind; use `%(ahead-behind:…)`.
 - Do not walk into `.git` directories during discovery, and do not read
   `.git/index` directly.
@@ -1308,3 +1314,10 @@ README.
   fragment patches existing table cells instead of appending a second table;
   (6) PathBar is the single path band (the inspector no longer repeats
   Location) and drops the Worktree item when it duplicates the current Path.
+- Performance pass (2026-12-11, chosen): Home activity is one bounded
+  newest-first `git log --all` walk per repo (20 000 commits), cached by
+  fingerprint + my email set and persisted in the warm cache; the heatmap and
+  Mine count are lazy fragments when not yet cached. `%G?` is opt-in for
+  single-commit views only. Contributors chart/table reuse the one contributors
+  walk. The global activity feed's commits are cached by fingerprint. Code
+  frequency is capped (5 000 commits / 10 s) and returns partial data.
