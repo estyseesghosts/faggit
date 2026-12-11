@@ -373,8 +373,33 @@ function colorForLanguageName(name: string): string {
 /** Contributor row. */
 export interface Contributor { name: string; email: string; commits: number; first: number; last: number; weeks: Map<number, number>; }
 
-/** Contributors at ref (mailmap-aware via shortlog). */
+/** Memoized contributors by gitDir:sha (a commit's contributors are immutable). */
+const contributorsMemo = new Map<string, Promise<Contributor[]>>();
+const MAX_CONTRIBUTORS_MEMO = 64;
+
+/** Contributors at ref (mailmap-aware via shortlog), memoized by resolved commit sha. */
 export async function contributors(repo: Repo, ref: string): Promise<Contributor[]> {
+  const safeRef = safeRev(ref);
+  if (safeRef === null) return [];
+  const sha = await resolveLanguageSha(repo, safeRef);
+  const key = `${repo.gitDir}:${sha}`;
+  const hit = contributorsMemo.get(key);
+  if (hit) return hit;
+  const pending = contributorsUncached(repo, sha).catch((e: unknown) => {
+    contributorsMemo.delete(key);
+    throw e instanceof Error ? e : new Error(String(e));
+  });
+  contributorsMemo.set(key, pending);
+  while (contributorsMemo.size > MAX_CONTRIBUTORS_MEMO) {
+    const oldest = contributorsMemo.keys().next().value;
+    if (oldest === undefined) break;
+    contributorsMemo.delete(oldest);
+  }
+  return pending;
+}
+
+/** Uncached contributors at a resolved ref/sha (mailmap-aware via shortlog). */
+async function contributorsUncached(repo: Repo, ref: string): Promise<Contributor[]> {
   const safeRef = safeRev(ref);
   if (safeRef === null) return [];
   const r = await runGit(targetOf(repo), ['shortlog', '-sne', '--end-of-options', safeRef], { maxBytes: 8 * 1024 * 1024 });
@@ -433,11 +458,39 @@ export async function allCommitTimestamps(repo: Repo): Promise<number[]> {
   return r.text.split('\n').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n > 0);
 }
 
-/** Code frequency weekly additions/deletions. */
+/** Activity for one repo from a single bounded newest-first walk. */
+export interface RepoActivity { stamps: number[]; authors: string[]; }
+
+/**
+ * One bounded `git log --all` walk for a repo: committer stamps (`%ct`, seconds)
+ * and author emails (`%ae`, lowercased), aligned per commit (`authors[i]` is the
+ * author of the commit stamped `stamps[i]`), newest first, capped at maxCommits.
+ * Mine/heat figures derived from this are exact unless the repo has more than
+ * maxCommits commits, in which case only the newest maxCommits are seen.
+ * Any failure (not ok, truncated, or timed out) yields an empty result.
+ */
+export async function repoActivity(repo: Repo, maxCommits = 20000): Promise<RepoActivity> {
+  const r = await runGit(targetOf(repo), ['log', '--all', `--max-count=${maxCommits}`, '--format=%ct%x1f%ae'], { timeoutMs: 5000, maxBytes: 64 * 1024 * 1024 });
+  if (!r.ok || r.truncated || r.timedOut) return { stamps: [], authors: [] };
+  const stamps: number[] = [];
+  const authors: string[] = [];
+  for (const line of r.text.split('\n')) {
+    if (!line) continue;
+    const i = line.indexOf('\x1f');
+    if (i < 0) continue;
+    const stamp = Number(line.slice(0, i).trim());
+    if (!Number.isFinite(stamp)) continue;
+    stamps.push(stamp);
+    authors.push(line.slice(i + 1).trim().toLowerCase());
+  }
+  return { stamps, authors };
+}
+
+/** Code frequency weekly additions/deletions (bounded walk; partial data on timeout). */
 export async function codeFrequency(repo: Repo, ref: string): Promise<Array<{ week: number; added: number; deleted: number }>> {
   const safeRef = safeRev(ref);
   if (safeRef === null) return [];
-  const r = await runGit(targetOf(repo), ['log', '--numstat', '--format=%ct', '--no-renames', '--no-merges', '--end-of-options', safeRef], { timeoutMs: 60000, maxBytes: 64 * 1024 * 1024 });
+  const r = await runGit(targetOf(repo), ['log', '--numstat', '--max-count=5000', '--format=%ct', '--no-renames', '--no-merges', '--end-of-options', safeRef], { timeoutMs: 10000, maxBytes: 64 * 1024 * 1024 });
   const byWeek = new Map<number, { added: number; deleted: number }>();
   if (!r.ok && !r.text) return [];
   let curWeek = -1;
