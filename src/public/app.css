@@ -25,6 +25,10 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-s
 .topbar{display:flex;gap:var(--space-4);align-items:center;padding:10px var(--gutter);border-bottom:1px solid var(--border);background:var(--box)}
 .brand{font-weight:700;font-size:18px;color:var(--fg)}
 .globalsearch{display:flex;gap:var(--space-2);flex:1;max-width:560px}
+/* Frame controls sit at the trailing edge: the bar's visual weight is balanced
+   between the brand/search on the left and the actions on the right. */
+.topbar-actions{margin-left:auto;display:flex;gap:var(--space-2);align-items:center}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 input,select,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:5px 8px}
 input[type="search"],input[type="text"],input[name="q"]{min-width:0}
 .btn,.copybtn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--box);color:var(--fg);border-radius:var(--radius);padding:4px 10px;cursor:pointer;text-decoration:none;font-size:13px}
@@ -42,11 +46,12 @@ input[type="search"],input[type="text"],input[name="q"]{min-width:0}
 .tab{padding:8px 12px;border-bottom:2px solid transparent;color:var(--fg)}
 .tab.active{border-bottom-color:#fd8c73;font-weight:600}
 .pill{background:var(--pill);border-radius:20px;padding:0 7px;font-size:12px;margin-left:4px}
-.pathbar{display:flex;gap:0;flex-wrap:wrap;padding:8px 16px;background:var(--box);border-bottom:1px solid var(--border);font-size:13px}
-.pathitem{display:inline-flex;gap:6px;align-items:center;padding:0 var(--space-3);border-left:1px solid var(--border)}
+.pathbar{display:flex;gap:var(--space-1) var(--space-2);flex-wrap:wrap;padding:var(--space-2) 0;font-size:12px}
+.pathitem{display:inline-flex;gap:var(--space-1);align-items:center;padding:0 var(--space-2);border-left:1px solid var(--border);min-width:0}
 .pathitem:first-child{padding-left:0;border-left:none}
-.pathlabel{color:var(--muted);font-weight:600}
-.pathtext{word-break:break-all}
+.pathlabel{color:var(--muted);font-weight:600;white-space:nowrap}
+.pathtext{max-width:24rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.pathitem .copybtn{padding:1px 4px}
 .badge{display:inline-flex;align-items:center;gap:3px;background:var(--pill);border-radius:20px;padding:1px 8px;font-size:12px;color:var(--fg)}
 .badge.kind{background:var(--accent-bg)}
 .badge.remote{background:transparent;border:1px solid var(--border)}
@@ -60,7 +65,7 @@ input[type="search"],input[type="text"],input[name="q"]{min-width:0}
 .small{font-size:12px}
 .ic{width:16px;height:16px;vertical-align:-3px}
 .avatar{vertical-align:-5px;border-radius:50%;background:var(--box)}
-.repohead{max-width:var(--content-w);margin:0 auto;padding:12px 16px 0}
+.repohead-main{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap}
 .crumbs{font-size:18px}
 .crumbsep{color:var(--muted);margin:0 4px}
 .pagehead{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}
@@ -69,8 +74,12 @@ input[type="search"],input[type="text"],input[name="q"]{min-width:0}
    a separator between groups (.toolsep), separator-led sections (.panesection),
    and a bordered box (.box) only around a list/code/diff surface. */
 .toolgroup{display:inline-flex;gap:var(--space-2);align-items:center;flex-wrap:wrap}
-.toolsep{width:1px;height:1.5em;background:var(--border);flex:none}
+.toolsep{width:1px;height:1.5em;background:var(--border);flex:none;margin:0 var(--space-1)}
 .spanauto{margin-left:auto}
+/* Pane toolbars: one flex pattern and one gap scale for every bar above a pane. */
+.toolbar,.refbar,.blobbar,.diffcontrols{display:flex;gap:var(--space-2);flex-wrap:wrap;align-items:center;margin:var(--space-3) 0}
+/* A toolbar directly under a pane lead shares its rule instead of double-spacing. */
+.panelead+.refbar,.panelead+.blobbar,.panelead+.toolbar{margin-top:0}
 .panesection{margin:var(--space-5) 0 0;padding-top:var(--space-3);border-top:1px solid var(--border)}
 .panesection>h2:first-child,.panesection>h3:first-child{margin-top:0}
 .panebottom{display:flex;gap:var(--space-3);align-items:center;justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--border);margin-top:var(--space-3);padding-top:var(--space-2)}
@@ -96,14 +105,37 @@ input[type="search"],input[type="text"],input[name="q"]{min-width:0}
 .commitsubject{font-weight:600}
 .sha{margin-left:auto;color:var(--muted)}
 .filetable,.datatable,.codetable,.diffcode,.csvtable{border-collapse:collapse;width:100%}
-.filetable td,.datatable td,.datatable th{padding:7px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
-.datatable th{background:var(--box)}
+.filetable td,.filetable th,.datatable td,.datatable th{padding:7px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+.filetable th,.datatable th{background:var(--box);font-weight:600}
+/* File table contract: icon | name | last commit | date. Fixed layout keeps
+   the columns stable; long values ellipsize instead of overflowing. */
+.filetable{table-layout:fixed}
+.filetable th:nth-child(1){width:2.2rem}
+.filetable th:nth-child(4){width:9.5rem}
+.filetable td:nth-child(2){overflow-wrap:anywhere}
+.filetable .lastcommit a{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filetable .lastdate{white-space:nowrap;color:var(--muted)}
+.filetablewrap{overflow-x:auto}
 .tablerow:hover{background:var(--box)}
-.repotable{border-collapse:collapse;width:100%}
-.repotable th{padding:7px 12px;border-bottom:1px solid var(--border);text-align:left;background:var(--box)}
+/* Home list: a fixed column contract so the Details column is never crushed
+   by an unbreakable path. Widths are declared once on the header row. */
+.repotable{border-collapse:collapse;width:100%;table-layout:fixed}
+.repotable th{padding:7px 12px;border-bottom:1px solid var(--border);text-align:left;background:var(--box);font-weight:600}
+.repotable.list th:nth-child(1){width:34%}
+.repotable.list th:nth-child(2){width:21%}
+.repotable.list th:nth-child(3){width:29%}
+.repotable.list th:nth-child(4){width:16%;text-align:right}
+.repotable.compact th:nth-child(1){width:40%}
+.repotable.compact th:nth-child(2){width:16%}
+.repotable.compact th:nth-child(3){width:18%}
+.repotable.compact th:nth-child(4){width:26%}
 .reporow td{padding:12px;border-bottom:1px solid var(--border);vertical-align:top}
-.reponame.indent{padding-left:28px}
-.sparkcell{text-align:right;vertical-align:middle}
+.reponame{overflow-wrap:anywhere}
+.reponame.indent{padding-left:28px;border-left:2px solid var(--border)}
+.repodesc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:var(--space-1)}
+.metaline{margin-top:2px}
+.repotable.list tbody td:nth-child(3) code{display:inline-block;max-width:calc(100% - 2.4em);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.sparkcell{text-align:right;vertical-align:top}
 .dirtydot{color:var(--del-fg)}
 .homehead{display:flex;gap:var(--space-3);align-items:baseline;flex-wrap:wrap;margin:var(--space-2) 0}
 .homehead .btn{margin-left:auto}
@@ -115,29 +147,38 @@ input[type="search"],input[type="text"],input[name="q"]{min-width:0}
 .sidefilters a{display:flex;justify-content:space-between;gap:var(--space-2);padding:4px 8px;border-radius:var(--radius);color:var(--fg)}
 .sidefilters a.active{background:var(--accent-bg);font-weight:600}
 .filtercount{color:var(--muted);font-size:12px}
-.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}
-.toolbar.wrap{flex-wrap:wrap}
 .heatmapwrap{overflow-x:auto}
 .heatmap{min-width:700px}
 .heat-scroll{overflow-x:auto}
 /* Tree/blob panes: optional source list (left) and inspector (right, tree pages only).
-   Hiding a pane keeps the toggles in the pane toolbar outside the grid. */
-.treelayout{display:grid;grid-template-columns:var(--source-w) 1fr;gap:var(--space-4);align-items:start}
-.treelayout.with-inspector{grid-template-columns:var(--source-w) 1fr var(--inspector-w)}
-.treelayout.no-source{grid-template-columns:1fr var(--inspector-w)}
+   Hiding a pane keeps the toggles in the pane toolbar outside the grid.
+   minmax(0,1fr) keeps long file names from blowing out the grid column. */
+.treelayout{display:grid;grid-template-columns:var(--source-w) minmax(0,1fr);gap:var(--space-4);align-items:start}
+.treelayout.with-inspector{grid-template-columns:var(--source-w) minmax(0,1fr) var(--inspector-w)}
+.treelayout.no-source{grid-template-columns:minmax(0,1fr)}
+.treelayout.with-inspector.no-source{grid-template-columns:minmax(0,1fr) var(--inspector-w)}
+.treelayout.no-inspector{grid-template-columns:var(--source-w) minmax(0,1fr)}
+.treelayout.no-source.no-inspector{grid-template-columns:minmax(0,1fr)}
 .treelayout.no-source .treesidebar{display:none}
-.treelayout.no-inspector{grid-template-columns:var(--source-w) 1fr}
 .treelayout.no-inspector .aboutside{display:none}
-.treelayout.no-source.no-inspector{grid-template-columns:1fr}
-.treelayout:not(.with-inspector).no-source{grid-template-columns:1fr}
-.treelayout:not(.with-inspector).no-inspector{grid-template-columns:var(--source-w) 1fr}
-.treesidebar{border:1px solid var(--border);border-radius:var(--radius);padding:10px;position:sticky;top:10px}
-.treesidebar input{width:100%;margin:8px 0}
+.treemain,.aboutside{min-width:0}
+/* Source list: navigation, separated by a splitter line, not a group box. */
+.treesidebar{border:0;border-right:1px solid var(--border);border-radius:0;padding:0 var(--space-3) 0 0;position:sticky;top:var(--space-3)}
+.treesidebar input{width:100%;margin:var(--space-2) 0}
 .treesidehead{display:flex;justify-content:space-between;align-items:center;gap:var(--space-2)}
 .tree{list-style:none;padding:0;margin:0}
-.treeitem{padding:2px 4px}
+.tree .tree{margin:2px 0 2px var(--space-2);padding-left:var(--space-2);border-left:1px solid var(--border)}
+.treeitem{padding:1px 4px;border-radius:4px}
+.treeitem>a{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.treeitem>a .ic{flex:none}
 .treeitem.current{background:var(--accent-bg);font-weight:600}
-.refbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}
+/* Inspector: separator-led sections, not a boxed card. */
+.aboutside{border:0;border-radius:0;padding:0 0 0 var(--space-4);border-left:1px solid var(--border)}
+.aboutsec{margin:0;padding:var(--space-3) 0;border-top:1px solid var(--border)}
+.aboutsec:first-child{border-top:0;padding-top:0}
+.aboutsec h3{margin:0 0 var(--space-2);font-size:14px}
+/* Below the documents in subdirectories the inspector becomes an in-pane section. */
+.treemain>.aboutside{border-left:0;border-top:1px solid var(--border);padding:var(--space-4) 0 0;margin-top:var(--space-5)}
 .refselector{position:relative}
 .refselector summary{cursor:pointer;list-style:none}
 .refmenu{position:absolute;z-index:20;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px;min-width:260px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
@@ -169,7 +210,6 @@ body.wrap-code .linecode{white-space:pre-wrap;word-break:break-all}
 .checker{background-image:repeating-conic-gradient(var(--border) 0% 25%,var(--bg) 0% 50%);background-size:20px 20px}
 .pdfpreview{width:100%;height:600px;border:1px solid var(--border)}
 .csvwrap{overflow:auto}
-.blobbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 .segmented{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .segmented .seg{min-width:5.5em;text-align:center}
 .seg{padding:4px 12px;color:var(--fg);background:var(--box)}
@@ -178,12 +218,11 @@ body.wrap-code .linecode{white-space:pre-wrap;word-break:break-all}
 .diffsummary{margin:8px 0}
 .add{color:var(--add-fg)}
 .del{color:var(--del-fg)}
-.diffcontrols{display:flex;gap:8px;margin:8px 0;align-items:center;flex-wrap:wrap}
-.difflayout{display:grid;grid-template-columns:var(--source-w) 1fr;gap:14px;align-items:start}
-.difflayout.no-source{grid-template-columns:1fr}
+.difflayout{display:grid;grid-template-columns:var(--source-w) minmax(0,1fr);gap:var(--space-4);align-items:start}
+.difflayout.no-source{grid-template-columns:minmax(0,1fr)}
 .difflayout.no-source .diffFiles{display:none}
-.diffFiles{border:1px solid var(--border);border-radius:var(--radius);padding:10px;position:sticky;top:10px}
-.diffFiles input{width:100%;margin-bottom:8px}
+.diffFiles{border:0;border-right:1px solid var(--border);border-radius:0;padding:0 var(--space-3) 0 0;position:sticky;top:var(--space-3)}
+.diffFiles input{width:100%;margin:var(--space-2) 0}
 .filelist{list-style:none;padding:0;margin:0}
 .filelist li{padding:3px 0}
 .diffbox{border:1px solid var(--border);border-radius:var(--radius);margin:12px 0}
@@ -199,9 +238,6 @@ body.wrap-code .difftext{white-space:pre-wrap}
 .status-A{background:var(--add-bg)}
 .status-D{background:var(--del-bg)}
 .status-M{background:var(--warn-bg)}
-.aboutside{border:1px solid var(--border);border-radius:var(--radius);padding:12px}
-.aboutsec{margin-bottom:16px}
-.aboutsec h3{margin:0 0 8px;font-size:14px}
 .langbar-svg{width:100%;height:10px;border-radius:5px;overflow:hidden;background:var(--pill)}
 .langle{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px}
 .commitgroup h3{margin:18px 0 6px}
@@ -233,10 +269,12 @@ mark{background:var(--warn-bg)}
 .documents{margin-top:var(--space-5)}
 .metarow{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap;margin:var(--space-2) 0}
 @media (max-width:900px){
-  .homelayout,.treelayout,.treelayout.with-inspector,.treelayout.no-source,.treelayout.no-inspector,.difflayout{grid-template-columns:1fr}
+  .homelayout,.treelayout,.treelayout.with-inspector,.treelayout.no-source,
+  .treelayout.no-inspector,.treelayout.no-source.no-inspector,
+  .difflayout,.difflayout.no-source{grid-template-columns:1fr}
   /* Detail pane first; source list (then inspector below it on tree pages) follows. */
   .homemain,.treemain,.diffmain{order:-1}
-  .treesidebar,.diffFiles,.aboutside{position:static}
+  .treesidebar,.diffFiles,.aboutside{position:static;border:0;padding:0}
   .blamegutter{width:auto}
   .fieldrow{grid-template-columns:var(--label-w) minmax(0,1fr)}
   .kv{grid-template-columns:1fr}

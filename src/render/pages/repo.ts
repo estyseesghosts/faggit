@@ -254,9 +254,9 @@ ${remotes.map((r) => html`<div>${r.name} <code>${r.redactedFetch}</code> ${copyB
 </div>
 </details></span>
 <span class="toolsep" aria-hidden="true"></span>
-<span class="toolgroup"><button type="button" class="btn small" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button>
-<button type="button" class="btn small" data-pane-toggle="tree-layout:no-inspector" aria-expanded="true">Inspector</button></span>
-<span class="spanauto">${isWorktree ? html`<a class="btn small" href="?ignored=${includeIgnored ? '0' : '1'}">${includeIgnored ? 'Hide ignored' : 'Show ignored'}</a>` : ''}</span>
+<span class="toolgroup"><button type="button" class="btn" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button>
+<button type="button" class="btn" data-pane-toggle="tree-layout:no-inspector" aria-expanded="true">Inspector</button></span>
+<span class="spanauto">${isWorktree ? html`<a class="btn" href="?ignored=${includeIgnored ? '0' : '1'}">${includeIgnored ? 'Hide ignored' : 'Show ignored'}</a>` : ''}</span>
 </div>`;
 }
 
@@ -272,6 +272,7 @@ async function treePathItems(
     head: repo.isBare
       ? []
       : [{ label: 'Path', path: basePath }, ...(diskBadge ? [{ label: 'Disk state', text: diskBadge, badge: diskBadge }] : [])],
+    includeWorktree: false,
     includeCommonDir: true,
     gitDirText: `Not checked out (bare repository) — ${shortenHome(repo.gitDir)}`,
   });
@@ -315,13 +316,14 @@ ${banners}
 ${nestedNote}
 ${latest}
 ${refBar}
-<div class="treelayout with-inspector" id="tree-layout" data-panes>
+<div class="treelayout ${isRoot ? 'with-inspector' : ''}" id="tree-layout" data-panes>
 ${sidebar}
 <div class="treemain">
 ${table}
 ${readme}
+${isRoot ? '' : aboutSidebar}
 </div>
-${aboutSidebar}
+${isRoot ? aboutSidebar : ''}
 </div>`;
   return repoLayout(state, repo, `${repo.id}`, 'code', bodyInner, { pathItems });
 }
@@ -373,10 +375,6 @@ ${tl.homepage ? (safeUrl(tl.homepage) !== '#' ? html`<p><a href="${safeUrl(tl.ho
 ${tl.topics.length ? html`<div class="topics">${tl.topics.map((t) => html`<span class="chip">${t}</span>`)}</div>` : ''}
 ${tl.license ? html`<div>License: ${tl.license}</div>` : ''}
 <div class="small"><a href="#documents">README</a> · <a href="${base}/-/insights">Activity</a></div>
-</section>
-<section class="aboutsec"><h3>Location</h3>
-${repo.worktreePath ? html`<div>Worktree <code>${shortenHome(repo.worktreePath)}</code> ${copyButton(repo.worktreePath, '')}</div>` : ''}
-<div>Git dir <code>${shortenHome(repo.gitDir)}</code> ${copyButton(repo.gitDir, '')}</div>
 </section>
 <section class="aboutsec"><h3>Remotes</h3>
 ${remotes.length ? remotes.map((r) => html`<div>${remoteBadges([r])} <code class="small">${r.redactedFetch}</code><div class="muted small">Last fetch: ${r.lastFetch ? relTime(Math.floor(r.lastFetch / 1000)) : 'never fetched'}</div></div>`) : html`<div class="muted">local only</div>`}
@@ -643,14 +641,14 @@ function blobToolbar(input: BlobToolbarInput): ReturnType<typeof html> {
 ${hasPreview ? html`<span class="segmented" role="group" aria-label="View">${seg('Preview', 'preview', showPreview)}${seg('Code', 'code', !showPreview)}</span>` : ''}
 <span class="toolgroup">${refSelector(repo.id, ref, refNames, repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blob')}</span>
 <span class="toolsep" aria-hidden="true"></span>
-<span class="toolgroup"><a class="btn small" href="${base}/-/blame/${encodeRef(ref)}/${encodePath(relPath)}">Blame</a>
-<button type="button" class="btn small" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button></span>
+<span class="toolgroup"><a class="btn" href="${base}/-/blame/${encodeRef(ref)}/${encodePath(relPath)}">Blame</a>
+<button type="button" class="btn" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button></span>
 <span class="toolsep" aria-hidden="true"></span>
-<span class="toolgroup"><a class="btn small" href="${base}/-/raw/${encodeRef(ref)}/${encodePath(relPath)}">Raw</a>
+<span class="toolgroup"><a class="btn" href="${base}/-/raw/${encodeRef(ref)}/${encodePath(relPath)}">Raw</a>
 ${copyButton(text, 'Copy contents')}
-<a class="btn small" href="${base}/-/raw/${encodeRef(ref)}/${encodePath(relPath)}?download=1">Download</a>
-${sha && !isWorktree ? html`<a class="btn small" href="${base}/-/blob/${sha}/${encodePath(relPath)}">Permalink</a>` : ''}
-${remoteFileUrl ? html`<a class="btn small" href="${safeUrl(remoteFileUrl)}">View on remote</a>` : notPushed ? html`<span class="muted small" title="This commit is not on any remote-tracking branch">not pushed to remote</span>` : ''}</span>
+<a class="btn" href="${base}/-/raw/${encodeRef(ref)}/${encodePath(relPath)}?download=1">Download</a>
+${sha && !isWorktree ? html`<a class="btn" href="${base}/-/blob/${sha}/${encodePath(relPath)}">Permalink</a>` : ''}
+${remoteFileUrl ? html`<a class="btn" href="${safeUrl(remoteFileUrl)}">View on remote</a>` : notPushed ? html`<span class="muted small" title="This commit is not on any remote-tracking branch">not pushed to remote</span>` : ''}</span>
 <span class="spanauto"><label class="muted small"><input type="checkbox" data-wrap-toggle> Soft wrap</label></span>
 </div>`;
 }
@@ -692,7 +690,7 @@ export async function blobPage(
 ${meta.last ? html`<div class="latestcommit panelead">${avatar(meta.last.authorEmail, meta.last.authorName, 24)} <a href="${base}/-/commit/${meta.last.sha}">${meta.last.subject}</a> <span class="muted small">${meta.last.authorName} · ${relTime(meta.last.committerDate)} · ${meta.fileContribCount} contributors</span></div>` : ''}
 ${blobToolbar({ repo, ref, relPath, base, refNames, hasPreview, showPreview, sha, isWorktree, remoteFileUrl, notPushed, text })}
 <div class="treelayout" id="tree-layout" data-panes>
-${treeSidebar(repo, ref, relPath.split('/').slice(0, -1).join('/'))}
+${treeSidebar(repo, ref, relPath)}
 <div class="treemain">${mainBody}</div>
 </div>
 <div class="panebottom"><span class="muted small">${lineCount} lines (${fmtBytes(bytes.length)})${worktreeSymlinkTarget ? html` · symlink → ${worktreeSymlinkTarget}` : ''}</span><a class="btn small" href="${historyHref}">History</a></div>`;
@@ -823,10 +821,10 @@ export async function blamePage(
   const body = html`
 <div class="pagehead">${breadcrumbs(repo.id, 'blame', ref, relPath)}</div>
 <div class="blobbar">
-<span class="toolgroup"><a class="btn small" href="${base}/-/blob/${encodeRef(ref)}/${encodePath(relPath)}">Code</a>
+<span class="toolgroup"><a class="btn" href="${base}/-/blob/${encodeRef(ref)}/${encodePath(relPath)}">Code</a>
 ${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blame')}</span>
 <span class="toolsep" aria-hidden="true"></span>
-<span class="toolgroup"><a class="btn small" href="${base}/-/blame/${encodeRef(ref)}/${encodePath(relPath)}?ignore=${ignore ? '0' : '1'}">${ignore ? 'Show ignored revisions' : 'Apply .git-blame-ignore-revs'}</a>
+<span class="toolgroup"><a class="btn" href="${base}/-/blame/${encodeRef(ref)}/${encodePath(relPath)}?ignore=${ignore ? '0' : '1'}">${ignore ? 'Show ignored revisions' : 'Apply .git-blame-ignore-revs'}</a>
 <span class="muted small">${lines.length} lines</span></span>
 </div>
 ${blameView(repo, lines, ref, hljsLangForFile(relPath, lines.map((l) => l.content).join('\n')))}`;
