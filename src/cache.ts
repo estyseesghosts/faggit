@@ -114,11 +114,41 @@ export async function loadWarmCache(dir: string, name: string): Promise<unknown>
 /** One persisted repo-summary entry (key embeds repo id + fingerprint). */
 export interface WarmSummaryEntry { key: string; value: unknown; bytes: number; }
 
+/** Persisted Home-page activity for one repo (heat = my commits per ISO day). */
+export interface HomeActivity { mine: boolean; heat: Array<[string, number]>; }
+
+/** True for `YYYY-MM-DD` strings that are real calendar days. */
+function isIsoDayKey(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === value;
+}
+
+/** Strict runtime guard for cached Home activity values (untrusted input included). */
+export function isHomeActivityValue(value: unknown): value is HomeActivity {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const o = value as Record<string, unknown>;
+  if (typeof o['mine'] !== 'boolean') return false;
+  const heat = o['heat'];
+  if (!Array.isArray(heat)) return false;
+  return heat.every((entry) => Array.isArray(entry) && entry.length === 2
+    && typeof entry[0] === 'string' && isIsoDayKey(entry[0])
+    && typeof entry[1] === 'number' && Number.isInteger(entry[1]) && entry[1] >= 0);
+}
+
 /** On-disk warm cache document written by saveWarmSummaries. */
 export interface WarmCacheData {
   version: 1;
   savedAt: string;
   summaries: WarmSummaryEntry[];
+  /** Home activity entries (`home:` keys); absent in older warm files, parsed as empty. */
+  activity: WarmSummaryEntry[];
+}
+
+/** Both entry kinds loaded from the warm cache. */
+export interface WarmEntries {
+  summaries: WarmSummaryEntry[];
+  activity: WarmSummaryEntry[];
 }
 
 /** True for values shaped like a persisted RepoSummary. */
@@ -142,15 +172,20 @@ export function isWarmSummaryValue(value: unknown): boolean {
     && (o['shallow'] === undefined || typeof o['shallow'] === 'boolean');
 }
 
-/** Builds the warm-cache document from current summary entries only. */
+/** Builds the warm-cache document from current summary and Home activity entries. */
 export function buildWarmCacheData(cache: LruCache<unknown>, savedAt: string): WarmCacheData {
   const summaries: WarmSummaryEntry[] = [];
+  const activity: WarmSummaryEntry[] = [];
   for (const e of cache.snapshot()) {
-    if (!e.key.startsWith('summary:')) continue;
-    if (!isWarmSummaryValue(e.value)) continue;
-    summaries.push({ key: e.key, value: e.value, bytes: e.bytes });
+    if (e.key.startsWith('summary:')) {
+      if (!isWarmSummaryValue(e.value)) continue;
+      summaries.push({ key: e.key, value: e.value, bytes: e.bytes });
+    } else if (e.key.startsWith('home:')) {
+      if (!isHomeActivityValue(e.value)) continue;
+      activity.push({ key: e.key, value: e.value, bytes: e.bytes });
+    }
   }
-  return { version: 1, savedAt, summaries };
+  return { version: 1, savedAt, summaries, activity };
 }
 
 /** Validates an untrusted parsed warm-cache document. */
@@ -180,7 +215,26 @@ export function parseWarmCacheData(raw: unknown): WarmCacheData | null {
     totalBytes += bytes;
     summaries.push({ key, value: it['value'], bytes });
   }
-  return { version: 1, savedAt, summaries };
+  // Home activity entries share the entry-count and total-byte caps above.
+  // A missing/invalid activity array (older warm files) parses as empty.
+  const activity: WarmSummaryEntry[] = [];
+  const rawActivity = rec['activity'];
+  if (Array.isArray(rawActivity)) {
+    for (const item of rawActivity) {
+      if (summaries.length + activity.length >= MAX_WARM_ENTRIES) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const it = item as Record<string, unknown>;
+      const key = it['key'];
+      if (typeof key !== 'string' || !key.startsWith('home:') || seen.has(key)) continue;
+      if (!isHomeActivityValue(it['value'])) continue;
+      const bytes = approxBytes(it['value']);
+      if (!Number.isFinite(bytes) || bytes < 0 || totalBytes + bytes > MAX_WARM_TOTAL_BYTES) continue;
+      seen.add(key);
+      totalBytes += bytes;
+      activity.push({ key, value: it['value'], bytes });
+    }
+  }
+  return { version: 1, savedAt, summaries, activity };
 }
 
 /** Persists current repo summaries to warm.json under cacheDir; returns count written. */
@@ -194,4 +248,16 @@ export async function saveWarmSummaries(dir: string, cache: LruCache<unknown>): 
 export async function loadWarmSummaries(dir: string): Promise<WarmSummaryEntry[]> {
   const parsed = parseWarmCacheData(await loadWarmCache(dir, 'warm.json'));
   return parsed ? parsed.summaries : [];
+}
+
+/** Loads validated warm Home activity entries from cacheDir (empty when absent/corrupt). */
+export async function loadWarmActivity(dir: string): Promise<WarmSummaryEntry[]> {
+  const parsed = parseWarmCacheData(await loadWarmCache(dir, 'warm.json'));
+  return parsed ? parsed.activity : [];
+}
+
+/** Loads both validated warm entry kinds from cacheDir (empty when absent/corrupt). */
+export async function loadWarmEntries(dir: string): Promise<WarmEntries> {
+  const parsed = parseWarmCacheData(await loadWarmCache(dir, 'warm.json'));
+  return parsed ? { summaries: parsed.summaries, activity: parsed.activity } : { summaries: [], activity: [] };
 }

@@ -8,7 +8,7 @@ import { loadConfig, HELP } from './config';
 import { checkGitVersion, configureExec, openBrowser } from './git/exec';
 import { discover } from './git/discover';
 import { handleRequest } from './http/router';
-import { LruCache, saveWarmSummaries, loadWarmSummaries } from './cache';
+import { LruCache, saveWarmSummaries, loadWarmEntries } from './cache';
 import { globalEmail } from './render/pages/home';
 
 async function buildClientJs(): Promise<string> {
@@ -85,12 +85,14 @@ export async function startServer(state?: AppState): Promise<{ server: ReturnTyp
   const byKind = new Map<string, number>();
   for (const r of st.repos) byKind.set(r.kind, (byKind.get(r.kind) ?? 0) + 1);
   console.log(`Found ${st.repos.length} repositories (${[...byKind.entries()].map(([k, v]) => `${k}: ${v}`).join(', ') || 'none'}) in ${Date.now() - t0}ms`);
-  // Warm cache load: summary keys embed the repo fingerprint, so stale
-  // entries simply miss on lookup (validated by fingerprint at summary time).
+  // Warm cache load: summary/activity keys embed the repo fingerprint, so
+  // stale entries simply miss on lookup (validated by fingerprint at use time).
   if (!st.config.noDiskCache) {
-    const warm = await loadWarmSummaries(st.config.cacheDir);
-    for (const item of warm) st.cache.set(item.key, item.value, item.bytes);
-    if (warm.length > 0) console.log(`Loaded ${warm.length} warm repo summaries from disk cache`);
+    const warm = await loadWarmEntries(st.config.cacheDir);
+    for (const item of [...warm.summaries, ...warm.activity]) st.cache.set(item.key, item.value, item.bytes);
+    if (warm.summaries.length + warm.activity.length > 0) {
+      console.log(`Loaded ${warm.summaries.length} warm repo summaries and ${warm.activity.length} activity entries from disk cache`);
+    }
   }
   let server: ReturnType<typeof Bun.serve>;
   try {

@@ -3,7 +3,7 @@ import type { AppState, Repo } from '../context';
 import { htmlResponse, jsonResponse, rawResponse, notFound, errorPage, redirect, safeRedirectTarget, etagMatches, streamResponse } from './respond';
 import { checkRequest, withSecurity, HTML_CSP } from './security';
 import { discover } from '../git/discover';
-import { homePage } from '../render/pages/home';
+import { homePage, homeActivityFragment } from '../render/pages/home';
 import { treePage, blobPage, blamePage } from '../render/pages/repo';
 import { commitsPage, commitPage, comparePage } from '../render/pages/commits';
 import { branchesPage, tagsPage, tagDetailPage } from '../render/pages/branchesTags';
@@ -301,6 +301,10 @@ async function handleGlobalActivity(ctx: ReqCtx): Promise<Response> {
 /** `/_/frag/<name>?repo=<id>&…`. */
 async function handleFragment(ctx: ReqCtx): Promise<Response> {
   const fragName = ctx.segs[2] ?? '';
+  // Home activity is global (no repo) and must not require a repo lookup.
+  if (fragName === 'homeactivity') {
+    return htmlResponse(await homeActivityFragment(ctx.state, ctx.url.searchParams));
+  }
   const repo = ctx.state.byId.get(ctx.url.searchParams.get('repo') ?? '');
   if (!repo) return notFound('Repository not found for fragment');
   const ref = ctx.url.searchParams.get('ref') ?? '';
