@@ -85,7 +85,7 @@ ${bodyRaw}
 <dt>g b</dt><dd>Branches</dd>
 <dt>?</dt><dd>This help</dd>
 </dl>
-<button type="button" data-close-help>Close</button>
+<div class="modal-actions"><button type="button" data-close-help>Close</button></div>
 </div>
 </div>
 <div id="finder-modal" class="modal" hidden>

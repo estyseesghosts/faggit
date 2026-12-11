@@ -382,7 +382,7 @@ For any `:worktree` path request:
 
 ## 11. Pages
 
-Common chrome for all repo pages: top bar (app name → Home, global search box), repo header (breadcrumb of the repo id with each ancestor directory segment linking to a filtered Home; kind badges: `bare`, `worktree`, `submodule`, `nested`, `shallow`, `partial`, `LFS`; RemoteBadges), PathBar, tab bar: **Code · Commits · Branches · Tags · Stashes · Worktrees · Nested · Insights** (tabs with zero items show a count of 0 but remain visible, except Nested/Worktrees which hide when empty), counts in pills.
+Common chrome for all repo pages, in three bands (HIG-derived layout principles, §13): (1) app frame — top bar (app name → Home, global search box, theme/help); (2) one repo frame block sharing the content column's edges — repo header (breadcrumb of the repo id with each ancestor directory segment linking to a filtered Home; kind badges: `bare`, `worktree`, `submodule`, `nested`, `shallow`, `partial`, `LFS`; RemoteBadges), tab bar, then the PathBar as a single muted line inside the same block (rendered once, on every repo page); (3) the page pane itself. Tabs: primary **Code · Commits · Branches · Tags · Insights** left-aligned, secondary **Status · Stashes · Worktrees · Nested · Reflog · Search · About** right-aligned as one group (tabs with zero items show a count of 0 but remain visible, except Nested/Worktrees which hide when empty), counts in pills. Each pane carries one toolbar directly above the content it controls (controls grouped with whitespace, groups separated by a rule, one control size per bar) and, where it has paging or meta text, a bottom bar (meta text left, pager/actions right).
 
 Every page MUST render meaningful empty/error states (empty repo, unborn branch, missing object in partial clone, timeout).
 
@@ -390,9 +390,9 @@ Every page MUST render meaningful empty/error states (empty repo, unborn branch,
 
 - Header: "N repositories" in root `<root path + copy>`, Rescan button, last scan time.
 - Contribution heatmap (52 weeks × 7 days) of commits authored by `git config --global user.email` (and any `--me` emails) across all repos (`log --all --author=… --since=1.year --format=%ct`), with per-day tooltip and click → `/_/activity?date=`.
-- Sidebar filters: All · Mine · Has remote · Local only · Dirty · Ahead/behind upstream · Has nested · Has submodules · Has worktrees · Bare · Shallow · Archived (matched by `--archived` globs from config; no marker files, since we never write into repos).
-- Toolbar: search (name, id, description, topics, remote URL), sort (Last committed ▾ / Name / Commit count / Disk size / Recently fetched), view (list / compact / grouped by folder).
-- Rows (list view), each:
+- Sidebar filters as a window-local source list with section titles and counts: **Scope** (All · Mine · Has remote · Local only), **State** (Dirty · Ahead/behind upstream · Bare · Shallow · Archived; matched by `--archived` globs from config, no marker files, since we never write into repos), **Structure** (Has nested · Has submodules · Has worktrees). The Filters toggle in the toolbar hides/shows this pane (persisted, §11.3).
+- Toolbar: labelled fields — Search (name, id, description, topics, remote URL), Sort (Last committed ▾ / Name / Commit count / Disk size / Recently fetched), View (list / compact / grouped by folder) — then the Filters pane toggle, then Apply at the right end.
+- Rows (list view) are columns with a header row — Repository · Details · Path · Activity — each row's content:
   - Name (link), kind badges, RemoteBadges or `local only`
   - Description
   - Topics (chips)
@@ -400,7 +400,7 @@ Every page MUST render meaningful empty/error states (empty repo, unborn branch,
   - Path (shortened, copy button)
   - Sparkline (commits/week, 52 weeks, all refs), right-aligned
   - Group disclosure (§7.3)
-- Compact view: one line per repo: name, language, updated, path.
+- Compact view: the same table with a header row (Repository · Language · Updated · Path), one line per repo: name, language, updated, path.
 - Grouped-by-folder view: collapsible directory tree of root with repos as leaves.
 - Summaries load progressively: rows render immediately with names/paths; expensive fields fill from cache or via fragments.
 
@@ -415,12 +415,12 @@ Every page MUST render meaningful empty/error states (empty repo, unborn branch,
 Equivalent to `/<repo>/-/tree/<default ref>/`, plus:
 
 - Default ref: the checked-out branch (HEAD) for non-bare; for bare, remote HEAD / `init.defaultBranch` / `main` / `master` / first branch.
-- Ref bar: RefSelector · "N branches" link · "N tags" link · Go to file (`t`) · **Code** dropdown: copy local path, copy `file://` clone URL (`git clone <abs path>`), remote clone URLs (redacted), download `.tar.gz` / `.zip`.
+- Ref bar (one pane toolbar, grouped): RefSelector · "N branches" link · "N tags" link | Go to file (`t`) · **Code** dropdown: copy local path, copy `file://` clone URL (`git clone <abs path>`), remote clone URLs (redacted), download `.tar.gz` / `.zip` | Files and Inspector pane toggles (§11.3), ignored-files toggle at the right end in `:worktree`.
 - Banners (as applicable): empty repository (show remotes + paths + "no commits yet"), unborn branch, detached HEAD at `<sha>`, merge/rebase/cherry-pick/revert/bisect in progress, shallow history, partial clone, uncommitted changes (`N files changed — view status` → `/-/status`, `browse working tree` → `:worktree`).
-- Latest commit bar: avatar, author, subject (link), `…` to expand body, signature badge, short sha, relative time, history link with total count (`rev-list --count`).
+- Latest commit bar: avatar, author, subject (link), `…` to expand body, signature badge, short sha, relative time, history link with total count (`rev-list --count`). Rendered as a separator-led pane lead, not a bordered box.
 - FileTable (§11.3).
-- README panel: tabs for README / LICENSE / CONTRIBUTING / CODE_OF_CONDUCT / SECURITY / CHANGELOG when present at the tree root (case-insensitive, any of `.md .markdown .rst .txt` or none); outline button listing headings. `.rst`/`.txt` render as preformatted text.
-- About sidebar:
+- Documents: separator-led sections for README / LICENSE / CONTRIBUTING / CODE_OF_CONDUCT / SECURITY / CHANGELOG when present in the directory (case-insensitive, any of `.md .markdown .rst .txt` or none), stacked so they remain readable without JavaScript; outline button listing headings per document. `.rst`/`.txt` render as preformatted text.
+- Inspector (consistent, collapsible; full at the tree root, compact in subdirectories — compact omits the tracked-size, contributor, and language scans and links to About for them):
   - Description, homepage (manifest `homepage`/`repository`), topics, license
   - Links: README, License, Activity (Insights)
   - **Location**: worktree path, git dir (copy)
@@ -435,7 +435,7 @@ Equivalent to `/<repo>/-/tree/<default ref>/`, plus:
 
 ### 11.3 Tree — `/<repo>/-/tree/<ref>/<path>`
 
-- Left: collapsible **file-tree sidebar** (lazy, one directory per request via `/_/frag/tree`), current path expanded and highlighted, filter box, collapse/expand toggle (state in localStorage).
+- Left: collapsible **file-tree source list** (lazy, one directory per request via `/_/frag/tree`), current path expanded and highlighted across the full row, filter box at its top. Right: the collapsible repo inspector (§11.2), present on every tree page. Source list and inspector hide/show independently via the ref-bar toggles (`data-pane-toggle`, state in localStorage); the grid is always source list + detail + inspector, so pages never reflow between directory levels except through those toggles.
 - Breadcrumbs: repo / dir / dir, each linked, with copy-path button.
 - Last-commit bar for the directory (latest commit touching `<path>`).
 - FileTable columns: icon · name · last commit message (link) · last commit date. Header row `..` when not root.
@@ -449,7 +449,7 @@ Equivalent to `/<repo>/-/tree/<default ref>/`, plus:
 ### 11.4 Blob — `/<repo>/-/blob/<ref>/<path>`
 
 - File-tree sidebar, breadcrumbs, last commit touching the file, contributor avatars for the file ("N contributors", `shortlog -sn <ref> -- <path>`).
-- File header: Preview / Code / Blame segmented control (Preview only for previewable types) · `N lines (M loc) · size` · mode if executable/symlink · Raw · Copy contents · Download · History · Permalink · View on remote · Outline (markdown headings / code symbols not required).
+- File header (one pane toolbar, grouped, one control size): Preview / Code segmented control (equal segments; Preview only for previewable types) · RefSelector · Files pane toggle | Blame (a navigation button, not a segment) | Raw · Copy contents · Download · Permalink · View on remote · Soft-wrap toggle at the right end. A bottom bar under the code carries `N lines (M loc) · size` · mode if executable/symlink at the left and History at the right. Outline (markdown headings / code symbols not required).
 - Code view: table of lines with number cells as anchors (`#L12`), selection (click, shift-click) updates hash `#L10-L20` and highlights; copy menu (§8.4). Language from extension/filename/shebang/`linguist-language` attribute, passed as `data-lang`; highlighting in browser (§12.3). Soft-wrap toggle.
 - Preview renderers:
   | Type | Rendering |
@@ -546,9 +546,9 @@ Bytes streamed via `cat-file` (or LFS object, or disk for `:worktree`) with head
 
 ### 11.15 Insights — `/<repo>/-/insights/...`
 
-All computed for the selected ref (default HEAD branch), cached by commit sha.
+All computed for the selected ref (default HEAD branch), cached by commit sha. Layout: a tabbed pane — the segmented sub-navigation (Overview · Languages · Contributors · Activity · Code frequency) appears on every insights page and shows exactly one pane; Overview carries only the summary visuals (language bar, 52-week activity bars, top-5 contributors, code-frequency fragment) with links to the detail panes, while the full language tables live on Languages, the punch card on Activity, and the weekly chart plus author table on Contributors.
 
-- **Languages**: `ls-tree -r -l -z <ref>` sizes; language by `linguist-language` attr, then filename, then extension, then shebang (first 2 lines, only for extensionless files ≤ 1 MiB). Exclude: `linguist-vendored`, `linguist-generated`, `linguist-documentation` attrs (via `check-attr --source=<ref> -z --stdin`); vendored heuristics (`node_modules/ vendor/ third_party/ dist/ build/ *.min.js *.min.css *.lock package-lock.json`); data/prose types (JSON, YAML, Markdown, CSV, text) excluded from the bar but listed below it. Output: percentage bar + legend (top 6, rest "Other"), table with bytes and file counts.
+- **Languages**: `ls-tree -r -l -z <ref>` sizes; language by `linguist-language` attr, then filename, then extension, then shebang (first 2 lines, only for extensionless files ≤ 1 MiB). Exclude: `linguist-vendored`, `linguist-generated`, `linguist-documentation` attrs (via `check-attr --source=<ref> -z --stdin`); vendored heuristics (`node_modules/ vendor/ third_party/ dist/ build/ *.min.js *.min.css *.lock package-lock.json`); data/prose types (JSON, YAML, Markdown, CSV, text) excluded from the bar but listed below it. Bar percentages are shares of bar-counted bytes and sum to 100.0; below percentages are shares of all counted tracked bytes. Lines per language come from one `git grep -c -z -I -e '^' <sha> --` pass (skipped past 20,000 counted files or when grep fails — lines are then omitted rather than guessed). Executable files (mode 100755) count like regular files. Output: percentage bar + legend (top 6, rest "Other"; hovering a segment or legend entry shows lines · bytes · files), tables with lines, bytes and file counts.
 - **Contributors**: commits per week per author (top 20), stacked area or small multiples (SVG rendered server-side, no chart lib); table with commits, first/last commit date; mailmap-aware.
 - **Activity**: 52-week commit bars; day-of-week × hour punch card.
 - **Code frequency**: weekly additions/deletions from `log --numstat --format=%ct --no-renames <ref>` (merges excluded). Expensive → fragment, computed once per HEAD sha, progress indicator.
@@ -587,11 +587,11 @@ No client-side routing, no global state store, no framework, no external request
 ## 13. Styling (`public/app.css`)
 
 - One stylesheet, CSS custom properties for colors/spacing/radii/fonts; light and dark palettes via `prefers-color-scheme`, plus a manual toggle stored in localStorage (`data-theme` on `<html>`).
-- Layout mirrors GitHub conventions: max-width centered content (1280 px), repo header + tab bar with underline active state, two-column repo home (main + 296 px About sidebar), three-pane file view (tree sidebar 300 px, collapsible), Box/list components with 1 px borders and 6 px radius, pill counters, label chips.
+- Layout follows the 2009 HIG layout principles (hig-09, Layout Guidelines pp. 347–365; Windows; Controls grouping/bottom bar), adapted to scrolling web pages — principles and structure only, visual styling (colors, type, radii) unchanged pending a separate restyle pass: app frame / repo frame / pane bands (§11); max-width centered content (1280 px) with proportional spacing tokens (`--space-1..5`, `--gutter: clamp(12px, 2vw, 20px)`, `--content-w`, `--source-w` 300 px, `--inspector-w` 296 px, `--filter-w` 220 px) instead of fixed window pixels; grouping hierarchy — whitespace within a toolbar group, a separator between groups, separator-led sections, and a bordered Box only around a list/code/diff surface; one control size per bar (regular in pane toolbars, small only for inline row actions); segmented controls only for equal-width view switches within one pane; tabbed panes show one pane at a time; pane titles/breadcrumbs inside the detail pane, meta text and paging in a bottom bar; consistent collapsible source list and inspector panes (`data-pane-toggle`, persisted). Content model, pill counters, and label chips remain GitHub-style.
 - System font stack for UI; `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for code; 12–13 px code size, 14 px UI.
 - Diff colors: added/removed line and word backgrounds for both themes, meeting WCAG AA contrast for text.
 - Language colors from `languages.json`.
-- Responsive down to 768 px (sidebars collapse); no mobile-specific work beyond that.
+- Responsive down to 768 px: single column with the detail pane first and source list/inspector following (collapsible via their toggles), no mobile-specific work beyond that.
 - No webfonts, no CSS framework, no inline styles in markup.
 
 ---
@@ -758,3 +758,4 @@ Languages (attrs + heuristics) · Home derived fields (description/license/topic
 - Identicon style: deterministic 5×5 grid SVG from email hash (chosen; see `avatar` in `src/render/components/common.ts`).
 - `/_/rescan`: does **not** clear object caches (chosen; object-keyed entries stay valid by sha).
 - `languages.json`: 162 entries including the `__filenames__` map (chosen; extension/filename → `{name, color}`, linguist subset, MIT).
+- HIG layout pass (2026-12-10, chosen): apply the 2009 HIG layout *principles* (grouping hierarchy, frame/body bands, source-list + detail panes, tabbed panes, bottom bars, preferences-style labelled fields) with proportional spacing tokens; no visual restyle and no Aqua window chrome — styling stays as-is until a separate restyle pass. Inspector is consistent and collapsible on every tree page (full at root, compact in subdirectories) instead of root-only (§11.2–11.3, §13 amended).

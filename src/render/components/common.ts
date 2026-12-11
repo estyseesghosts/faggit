@@ -87,21 +87,24 @@ export function repoTabs(repo: Repo, active: string, counts: TabCounts, refForCo
   const base = `/${escapeRepoId(repo.id)}`;
   const tab = (key: string, label: string, href: string, count?: number): ReturnType<typeof html> =>
     html`<a class="tab ${active === key ? 'active' : ''}" href="${href}">${label}${count !== undefined ? html` <span class="pill">${count}</span>` : ''}</a>`;
-  const parts: Array<ReturnType<typeof html>> = [
+  // Primary tabs (the SPEC §1 views) left; local-state/utility tabs right-aligned as one group.
+  const primary: Array<ReturnType<typeof html>> = [
     tab('code', 'Code', `${base}/-/tree/${encodeRef(refForCode)}/`),
     tab('commits', 'Commits', `${base}/-/commits/${encodeRef(refForCode)}`),
     tab('branches', 'Branches', `${base}/-/branches`, counts.branches),
     tab('tags', 'Tags', `${base}/-/tags`, counts.tags),
+    tab('insights', 'Insights', `${base}/-/insights`),
+  ];
+  const secondary: Array<ReturnType<typeof html>> = [
+    tab('status', 'Status', `${base}/-/status`),
     tab('stashes', 'Stashes', `${base}/-/stashes`, counts.stashes),
   ];
-  if (counts.worktrees > 0) parts.push(tab('worktrees', 'Worktrees', `${base}/-/worktrees`, counts.worktrees));
-  if (counts.nested > 0) parts.push(tab('nested', 'Nested', `${base}/-/nested`, counts.nested));
-  parts.push(tab('insights', 'Insights', `${base}/-/insights`));
-  parts.push(tab('status', 'Status', `${base}/-/status`));
-  parts.push(tab('reflog', 'Reflog', `${base}/-/reflog`));
-  parts.push(tab('search', 'Search', `${base}/-/search`));
-  parts.push(tab('about', 'About', `${base}/-/about`));
-  return html`<nav class="tabs" aria-label="Repository">${parts}</nav>`;
+  if (counts.worktrees > 0) secondary.push(tab('worktrees', 'Worktrees', `${base}/-/worktrees`, counts.worktrees));
+  if (counts.nested > 0) secondary.push(tab('nested', 'Nested', `${base}/-/nested`, counts.nested));
+  secondary.push(tab('reflog', 'Reflog', `${base}/-/reflog`));
+  secondary.push(tab('search', 'Search', `${base}/-/search`));
+  secondary.push(tab('about', 'About', `${base}/-/about`));
+  return html`<nav class="tabs" aria-label="Repository"><span class="tabgroup">${primary}</span><span class="tabgroup tabgroup-secondary">${secondary}</span></nav>`;
 }
 
 /** Encodes a ref for URL path segments (keeps slashes). */
@@ -192,7 +195,7 @@ ${copyButton(c.sha, '')}
 
 /** Commit group heading. */
 export function commitGroup(dateLabel: string, rows: Array<ReturnType<typeof html>>): ReturnType<typeof html> {
-  return html`<section class="commitgroup"><h3>Commits on ${dateLabel}</h3><div class="box">${rows}</div></section>`;
+  return html`<section class="commitgroup"><h3>Commits on ${dateLabel}</h3><div>${rows}</div></section>`;
 }
 
 /** SVG commit graph for a page of commits. */
@@ -230,26 +233,28 @@ export function sparkline(weeks: number[], title = ''): ReturnType<typeof html> 
   return raw(`<svg class="sparkline" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-label="Activity sparkline"><g fill="var(--accent)">${rects}</g></svg>`);
 }
 
+/** Hover breakdown for one language (lines when counted, plus bytes/files). */
+function languageTitle(l: { name: string; pct: number; lines?: number | null; bytes?: number; files?: number }): string {
+  const parts = [`${l.name} ${l.pct.toFixed(1)}%`];
+  if (l.lines !== null && l.lines !== undefined) parts.push(`${l.lines.toLocaleString()} line${l.lines === 1 ? '' : 's'}`);
+  if (l.bytes !== undefined) parts.push(`${l.bytes.toLocaleString()} bytes`);
+  if (l.files !== undefined) parts.push(`${l.files.toLocaleString()} file${l.files === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
 /** Language bar. */
-export function languageBar(langs: Array<{ name: string; color: string; pct: number }>): ReturnType<typeof html> {
+export function languageBar(langs: Array<{ name: string; color: string; pct: number; lines?: number | null; bytes?: number; files?: number }>): ReturnType<typeof html> {
   if (langs.length === 0) return html`<div class="muted">No language data</div>`;
   let x = 0;
   let rects = '';
   for (const l of langs) {
     const w = Math.max(0, l.pct);
-    rects += `<rect x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="10"><title>${escapeHtml(l.name)} ${l.pct.toFixed(1)}%</title></rect>`;
+    rects += `<rect x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="10" fill="${escapeHtml(l.color)}"><title>${escapeHtml(languageTitle(l))}</title></rect>`;
     x += w;
   }
-  let rects2 = '';
-  let x2 = 0;
-  for (const l of langs) {
-    const w = Math.max(0, l.pct);
-    rects2 += `<rect x="${x2.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="10" fill="${escapeHtml(l.color)}"><title>${escapeHtml(l.name)} ${l.pct.toFixed(1)}%</title></rect>`;
-    x2 += w;
-  }
-  const bar2 = raw(`<svg class="langbar-svg" width="100%" height="10" viewBox="0 0 100 10" preserveAspectRatio="none" aria-label="Languages">${rects2}</svg>`);
-  const legend = langs.map((l) => raw(`<li><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="${escapeHtml(l.color)}"/></svg> ${escapeHtml(l.name)} <span class="muted">${l.pct.toFixed(1)}%</span></li>`));
-  return html`<div class="langbar">${bar2}</div><ul class="langle">${legend}</ul>`;
+  const bar = raw(`<svg class="langbar-svg" width="100%" height="10" viewBox="0 0 100 10" preserveAspectRatio="none" aria-label="Languages">${rects}</svg>`);
+  const legend = langs.map((l) => raw(`<li title="${escapeHtml(languageTitle(l))}"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="5" fill="${escapeHtml(l.color)}"/></svg> ${escapeHtml(l.name)} <span class="muted">${l.pct.toFixed(1)}%</span></li>`));
+  return html`<div class="langbar">${bar}</div><ul class="langle">${legend}</ul>`;
 }
 
 /** Banner. */

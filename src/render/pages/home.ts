@@ -49,7 +49,7 @@ export async function repoSummary(state: AppState, repo: Repo): Promise<RepoSumm
   let language: string | null = null; let languageColor: string | null = null;
   if (ref) {
     try {
-      const langs = await computeLanguages(repo, ref);
+      const langs = await computeLanguages(repo, head.sha ?? ref, { countLines: false });
       const top = langs.bar[0];
       if (top) { language = top.name; languageColor = top.color; }
     } catch { /* ignore */ }
@@ -226,38 +226,55 @@ export async function homePage(state: AppState, params: URLSearchParams): Promis
     for (const days of perRepo) for (const key of days) heatDays.set(key, (heatDays.get(key) ?? 0) + 1);
   }
   const heat = heatDays.size > 0 ? html`<section class="heatmapwrap"><h2>Contributions in the last year</h2><div class="heat-scroll">${heatmapSvg(heatDays)}</div><p class="muted small">Days are links to the global activity feed for that date.</p></section>` : '';
+  // Filter counts for the source-list sidebar (mine uses the same cheap author check as filterRow).
+  let mineCount = 0;
+  if (mineSet.size > 0) {
+    for (const r of rows) {
+      const mine = await listCommits(r.repo, { ref: '--all', limit: 50, allRefs: true, author: [...mineSet][0] }).catch(() => []);
+      if (mine.length > 0) mineCount++;
+    }
+  }
+  const countFor = (f: string): number =>
+    f === 'all' ? rows.length
+      : f === 'mine' ? mineCount
+      : rows.filter((r) => repoMatchesFilter(state, r.repo, r.summary, f, '', r.remotes)).length;
   const filterLink = (f: string, label: string): ReturnType<typeof html> =>
-    html`<a class="filterlink ${filter === f ? 'active' : ''}" href="/?filter=${f}${q ? `&q=${encodeURIComponent(q)}` : ''}${sort ? `&sort=${sort}` : ''}${view ? `&view=${view}` : ''}">${label}</a>`;
-  const filters = html`<nav class="sidefilters">
+    html`<a class="filterlink ${filter === f ? 'active' : ''}" href="/?filter=${f}${q ? `&q=${encodeURIComponent(q)}` : ''}${sort ? `&sort=${sort}` : ''}${view ? `&view=${view}` : ''}"><span>${label}</span><span class="filtercount">${countFor(f)}</span></a>`;
+  const filters = html`<nav class="sidefilters" aria-label="Repository filters">
+<h3>Scope</h3>
 ${filterLink('all', 'All')}
 ${filterLink('mine', 'Mine')}
 ${filterLink('remote', 'Has remote')}
 ${filterLink('local', 'Local only')}
+<h3>State</h3>
 ${filterLink('dirty', 'Dirty')}
 ${filterLink('aheadbehind', 'Ahead/behind upstream')}
-${filterLink('nested', 'Has nested')}
-${filterLink('submodules', 'Has submodules')}
-${filterLink('worktrees', 'Has worktrees')}
 ${filterLink('bare', 'Bare')}
 ${filterLink('shallow', 'Shallow')}
 ${filterLink('archived', 'Archived')}
+<h3>Structure</h3>
+${filterLink('nested', 'Has nested')}
+${filterLink('submodules', 'Has submodules')}
+${filterLink('worktrees', 'Has worktrees')}
 </nav>`;
   const toolbar = html`<form class="toolbar" method="get" action="/">
 <input type="hidden" name="filter" value="${filter}">
-<input name="q" type="search" value="${q}" placeholder="Search name, description, topics, remotes…" aria-label="Search repositories">
-<select name="sort" aria-label="Sort">
+<label class="field grow"><span>Search:</span><input name="q" type="search" value="${q}" placeholder="Name, description, topics, remotes…" aria-label="Search repositories"></label>
+<label class="field"><span>Sort:</span><select name="sort" aria-label="Sort">
 <option value="updated" ${sort === 'updated' ? 'selected' : ''}>Last committed</option>
 <option value="name" ${sort === 'name' ? 'selected' : ''}>Name</option>
 <option value="commits" ${sort === 'commits' ? 'selected' : ''}>Commit count</option>
 <option value="size" ${sort === 'size' ? 'selected' : ''}>Disk size</option>
 <option value="fetched" ${sort === 'fetched' ? 'selected' : ''}>Recently fetched</option>
-</select>
-<select name="view" aria-label="View">
+</select></label>
+<label class="field"><span>View:</span><select name="view" aria-label="View">
 <option value="list" ${view === 'list' ? 'selected' : ''}>List</option>
 <option value="compact" ${view === 'compact' ? 'selected' : ''}>Compact</option>
 <option value="grouped" ${view === 'grouped' ? 'selected' : ''}>Grouped by folder</option>
-</select>
-<button type="submit">Apply</button>
+</select></label>
+<span class="toolsep" aria-hidden="true"></span>
+<button type="button" data-pane-toggle="home-layout:no-source" aria-expanded="true">Filters</button>
+<span class="spanauto"><button type="submit">Apply</button></span>
 </form>`;
   const rowHtml = (r: (typeof rows)[number], indent = 0): ReturnType<typeof html> => {
     const { repo, summary } = r;
@@ -276,20 +293,23 @@ ${childCount > 0 ? html`<details class="grouptoggle"><summary title="Toggle rela
 <div class="small muted">${remoteBadges(r.remotesList)}</div>
 ${summary.description ? html`<div class="repodesc">${summary.description}</div>` : ''}
 ${summary.topics.length ? html`<div class="topics">${summary.topics.map((t) => html`<span class="chip">${t}</span>`)}</div>` : ''}
-<div class="small muted">
+${disclosure}
+</td>
+<td class="small muted">
 ${summary.language ? html`<span class="langdotwrap"><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${summary.languageColor ?? '#999'}"/></svg> ${summary.language}</span> · ` : ''}
 ${summary.license ? html`${summary.license} · ` : ''}
 ${summary.branchCount} branches · ${summary.tagCount} tags
-${summary.dirty ? html` · <span class="dirtydot">● ${summary.dirty} changed</span>` : ''}
+${summary.dirty ? html`<br><span class="dirtydot">● ${summary.dirty} changed</span>` : ''}
 ${summary.ahead || summary.behind ? html` · ↑${summary.ahead} ↓${summary.behind}` : ''}
-${summary.updated ? html` · Updated <time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : ''}
-</div>
-<div class="small"><code title="${repo.worktreePath ?? repo.gitDir}">${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</div>
-${disclosure}
+${summary.updated ? html`<br>Updated <time datetime="${new Date(summary.updated * 1000).toISOString()}">${relTime(summary.updated)}</time>` : ''}
 </td>
+<td class="small"><code title="${repo.worktreePath ?? repo.gitDir}">${pathDisplay}</code> ${copyButton(repo.worktreePath ?? repo.gitDir, '')}</td>
 <td class="sparkcell">${sparkline(summary.spark, repo.id)}</td>
 </tr>`;
   };
+  const listHead = view === 'compact'
+    ? html`<thead><tr><th>Repository</th><th>Language</th><th>Updated</th><th>Path</th></tr></thead>`
+    : html`<thead><tr><th>Repository</th><th>Details</th><th>Path</th><th>Activity, 52 weeks</th></tr></thead>`;
   let listBody: ReturnType<typeof html>;
   if (view === 'grouped') {
     const byFolder = new Map<string, typeof rows>();
@@ -298,7 +318,7 @@ ${disclosure}
       const list = byFolder.get(folder) ?? []; list.push(r); byFolder.set(folder, list);
     }
     const sections = [...byFolder.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([folder, list]) =>
-      html`<details open class="foldergroup"><summary><strong>${folder}</strong> <span class="muted">(${list.length})</span></summary><table class="repotable"><tbody>${list.map((r) => rowHtml(r))}</tbody></table></details>`);
+      html`<details open class="foldergroup"><summary><strong>${folder}</strong> <span class="muted">(${list.length})</span></summary><table class="repotable">${listHead}<tbody>${list.map((r) => rowHtml(r))}</tbody></table></details>`);
     listBody = html`<div>${sections}</div>`;
   } else {
     const roots = filtered.filter((r) => !r.repo.parentId || !filtered.some((x) => x.repo.id === r.repo.parentId));
@@ -317,7 +337,7 @@ ${disclosure}
       void i;
       return rowHtml(r, depth);
     });
-    listBody = html`<table class="repotable"><tbody>${tableRows}</tbody></table>`;
+    listBody = html`<table class="repotable">${listHead}<tbody>${tableRows}</tbody></table>`;
     if (filtered.length === 0) listBody = html`<div class="box muted">No repositories match.</div>${listBody}`;
   }
   const body = html`
@@ -327,7 +347,7 @@ ${disclosure}
 <a class="btn" href="/_/rescan">Rescan</a>
 </div>
 ${heat}
-<div class="homelayout">
+<div class="homelayout" id="home-layout" data-panes>
 <aside class="homeside"><h2>Filters</h2>${filters}</aside>
 <div class="homemain">${toolbar}${listBody}</div>
 </div>`;

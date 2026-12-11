@@ -108,14 +108,14 @@ ${isMerged ? html` <span class="badge merged">merged</span>` : ''}
       const remoteName = r.short.split('/')[0];
       const list = byRemote.get(remoteName) ?? []; list.push(r); byRemote.set(remoteName, list);
     }
-    bodyContent = html`${[...byRemote.entries()].map(([name, list]) => html`<section class="box"><h3>${name}</h3><table class="datatable"><tbody>${list.map((r) => html`<tr><td><a href="${base}/-/tree/${encodeRef(r.short)}/">${r.short}</a> ${r.short.endsWith('/HEAD') ? '<span class="badge">remote HEAD</span>' : ''}</td><td>${r.subject}</td><td>${relTime(r.committerdate)}</td></tr>`)}</tbody></table></section>`)}</div>`;
+    bodyContent = html`${[...byRemote.entries()].map(([name, list]) => html`<section class="panesection"><h3>${name}</h3><table class="datatable"><tbody>${list.map((r) => html`<tr><td><a href="${base}/-/tree/${encodeRef(r.short)}/">${r.short}</a> ${r.short.endsWith('/HEAD') ? '<span class="badge">remote HEAD</span>' : ''}</td><td>${r.subject}</td><td>${relTime(r.committerdate)}</td></tr>`)}</tbody></table></section>`)}`;
   } else {
     bodyContent = html`<table class="datatable"><thead><tr><th>Branch</th><th>Last commit</th><th>vs default</th><th>Upstream</th><th>Ref storage</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="5" class="muted">No branches.</td></tr>`}</tbody></table>`;
   }
   const body = html`
 <div class="pagehead"><h1>Branches</h1></div>
 <div class="tabbar">${tabLink('overview', 'Overview')}${tabLink('yours', 'Yours')}${tabLink('active', 'Active')}${tabLink('stale', 'Stale')}${tabLink('all', 'All')}${tabLink('remote', 'Remote')}</div>
-<form method="get" class="toolbar"><input type="hidden" name="tab" value="${tab}"><input name="q" value="${escapeHtml(q)}" placeholder="Search branches…" aria-label="Search branches"><button type="submit">Search</button></form>
+<form method="get" class="toolbar"><input type="hidden" name="tab" value="${tab}"><label class="field"><span>Search:</span><input name="q" value="${escapeHtml(q)}" placeholder="Branch name…" aria-label="Search branches"></label><button type="submit">Search</button></form>
 ${bodyContent}`;
   return repoLayout(state, repo, 'Branches', 'branches', body);
 }
@@ -146,7 +146,7 @@ export async function tagsPage(state: AppState, repo: Repo, params: URLSearchPar
   });
   const body = html`
 <div class="pagehead"><h1>Tags</h1></div>
-<form method="get" class="toolbar"><input name="q" value="${escapeHtml(q)}" placeholder="Search tags…" aria-label="Search tags"><button type="submit">Search</button></form>
+<form method="get" class="toolbar"><label class="field"><span>Search:</span><input name="q" value="${escapeHtml(q)}" placeholder="Tag name…" aria-label="Search tags"></label><button type="submit">Search</button></form>
 <table class="datatable"><thead><tr><th>Tag</th><th>Tagger / date</th><th>Message</th><th>Target</th><th>Downloads</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="5" class="muted">No tags.</td></tr>`}</tbody></table>`;
   return repoLayout(state, repo, 'Tags', 'tags', body);
 }
@@ -187,13 +187,13 @@ export async function tagDetailPage(state: AppState, repo: Repo, name: string): 
   }
   const body = html`
 <div class="pagehead"><h1>${tag.short}</h1> <span class="badge">${tag.type === 'tag' ? 'annotated' : 'lightweight'}</span></div>
-<div class="box">
+<div class="panelead">
 <div class="muted small">${tag.authorName} · ${fmtDate(tag.creatordate)} · target <code>${shortSha(targetSha)}</code></div>
 ${message ? html`<div class="md">${raw(renderMarkdown(message))}</div>` : ''}
 <div><a href="${base}/-/commit/${targetSha}">Target commit${commits[0] ? `: ${commits[0].subject}` : ''}</a></div>
 <div class="small"><a href="${base}/-/archive/${encodeRef(name)}.tar.gz">.tar.gz</a> · <a href="${base}/-/archive/${encodeRef(name)}.zip">.zip</a>
 ${prev ? html` · <a href="${base}/-/compare/${encodeURIComponent(prev)}...${encodeURIComponent(name)}">Compare with ${prev}</a> · ${sinceCommits.length} commits since ${prev}` : ''}</div>
 </div>
-${sinceCommits.length ? html`<section class="box"><h3>Commits since ${prev}</h3>${sinceCommits.slice(0, 50).map((c) => html`<div><a href="${base}/-/commit/${c.sha}">${c.subject}</a> <span class="muted small">${relTime(c.committerDate)}</span></div>`)}</section>` : ''}`;
+${sinceCommits.length ? html`<section class="panesection"><h3>Commits since ${prev}</h3>${sinceCommits.slice(0, 50).map((c) => html`<div><a href="${base}/-/commit/${c.sha}">${c.subject}</a> <span class="muted small">${relTime(c.committerDate)}</span></div>`)}</section>` : ''}`;
   return repoLayout(state, repo, `Tag ${name}`, 'tags', body);
 }

@@ -3,6 +3,7 @@ import type { AppState, Repo } from '../../context';
 import { html, raw, escapeHtml, layout } from '../html';
 import { repoLayout } from './common';
 import { computeLanguages, contributors, codeFrequency } from '../../git/stats';
+import type { LanguageResult, LanguageStat } from '../../git/stats';
 import { defaultBranch, headInfo, verifyCommit } from '../../git/refs';
 import { listCommits } from '../../git/log';
 import { languageBar, frag, avatar } from '../components/common';
@@ -11,27 +12,40 @@ import { escapeRepoId } from '../../git/repo';
 import { runGit } from '../../git/exec';
 import { targetOf } from '../../git/repo';
 
+/** Bar/below language tables (the two % bases differ, so keep them apart). */
+function languageTables(langs: LanguageResult): ReturnType<typeof html> {
+  const row = (l: LanguageStat): ReturnType<typeof html> => html`<tr><td><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${l.color}"/></svg> ${l.name}</td><td>${l.lines !== null ? l.lines.toLocaleString() : '—'}</td><td>${l.bytes.toLocaleString()}</td><td>${l.files}</td><td>${l.pct.toFixed(1)}%</td></tr>`;
+  const table = (rows: LanguageStat[], pctLabel: string): ReturnType<typeof html> => rows.length
+    ? html`<table class="datatable"><thead><tr><th>Language</th><th>Lines</th><th>Bytes</th><th>Files</th><th>${pctLabel}</th></tr></thead><tbody>${rows.map((l) => row(l))}</tbody></table>`
+    : html``;
+  return html`<p class="muted small">Bar percentages are shares of programming/markup bytes. Data &amp; prose types are excluded from the bar and listed separately underneath.</p>
+${table(langs.bar, '% of bar')}
+${langs.below.length ? html`<h3>Data &amp; prose (excluded from bar)</h3>${table(langs.below, '% of tracked')}` : ''}`;
+}
+
+/** Insights sub-navigation, shown on every insights pane (segmented tab bar attached to the pane). */
+function insightsTabs(base: string, active: string): ReturnType<typeof html> {
+  const link = (key: string, label: string, href: string): ReturnType<typeof html> =>
+    html`<a class="seg ${active === key ? 'active' : ''}" href="${href}">${label}</a>`;
+  return html`<nav class="tabbar" aria-label="Insights">${link('overview', 'Overview', `${base}/-/insights`)}${link('languages', 'Languages', `${base}/-/insights/languages`)}${link('contributors', 'Contributors', `${base}/-/insights/contributors`)}${link('activity', 'Activity', `${base}/-/insights/activity`)}${link('code-frequency', 'Code frequency', `${base}/-/insights/code-frequency`)}</nav>`;
+}
+
 /** Insights landing (languages + activity summary). */
 export async function insightsPage(state: AppState, repo: Repo, refParam: string | null): Promise<string> {
   const base = `/${escapeRepoId(repo.id)}`;
   const def = (await defaultBranch(repo)) ?? 'HEAD';
   const ref = refParam ?? def;
   const sha = await verifyCommit(repo, ref);
-  const langs = sha ? await computeLanguages(repo, sha).catch(() => ({ bar: [], below: [], totalBytes: 0 })) : { bar: [], below: [], totalBytes: 0 };
+  const langs = sha ? await computeLanguages(repo, sha).catch(() => ({ bar: [], below: [], totalBytes: 0, belowBytes: 0 })) : { bar: [], below: [], totalBytes: 0, belowBytes: 0 };
   const contribs = sha ? await contributors(repo, sha).catch(() => []) : [];
   // Activity: commits per week last 52 (bar svg) + punch card
   const commitsTs = sha ? await listCommits(repo, { ref, limit: 5000 }).catch(() => []) : [];
   const now = Date.now() / 1000;
   const weeksArr = new Array<number>(52).fill(0);
-  const punch = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
   for (const c of commitsTs) {
     const age = now - c.committerDate;
     const idx = 51 - Math.floor(age / (7 * 86400));
     if (idx >= 0 && idx < 52) weeksArr[idx]++;
-    const d = new Date(c.committerDate * 1000);
-    // JS day: 0 Sun..6 Sat -> punch Mon=0
-    const dow = (d.getDay() + 6) % 7;
-    punch[dow][d.getHours()]++;
   }
   const maxWeek = Math.max(1, ...weeksArr);
   let bars = '';
@@ -40,38 +54,21 @@ export async function insightsPage(state: AppState, repo: Repo, refParam: string
     bars += `<rect x="${i * 4}" y="${(90 - h).toFixed(1)}" width="3" height="${h.toFixed(1)}" fill="var(--accent)"><title>${v} commits</title></rect>`;
   });
   const activitySvg = raw(`<svg class="activitybars" width="212" height="92" viewBox="0 0 212 92" role="img" aria-label="52 week activity">${bars}</svg>`);
-  const punchMax = Math.max(1, ...punch.flat());
-  let punchRows = '';
-  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  punch.forEach((row, di) => {
-    punchRows += `<tr><th>${dayNames[di]}</th>` + row.map((v, hi) => {
-      const level = v === 0 ? 0 : Math.min(4, Math.ceil((v / punchMax) * 4));
-      const colors = ['var(--border)', 'var(--heat1)', 'var(--heat2)', 'var(--heat3)', 'var(--heat4)'];
-      void colors;
-      return `<td><span class="punchcell punch-${level}" title="${dayNames[di]} ${hi}:00 — ${v} commits"></span></td>`;
-    }).join('') + '</tr>';
-  });
   const codeFreqFrag = `/_/frag/codefreq?repo=${encodeURIComponent(repo.id)}&ref=${encodeURIComponent(ref)}`;
   const body = html`
 <div class="pagehead"><h1>Insights</h1> <span class="muted small">ref ${escapeHtml(ref)}${sha ? ` · ${sha.slice(0, 7)}` : ''}</span></div>
-<nav class="tabbar">
-<a class="seg active" href="${base}/-/insights">Overview</a>
-<a class="seg" href="${base}/-/insights/languages">Languages</a>
-<a class="seg" href="${base}/-/insights/contributors">Contributors</a>
-<a class="seg" href="${base}/-/insights/activity">Activity</a>
-<a class="seg" href="${base}/-/insights/code-frequency">Code frequency</a>
-</nav>
-<section class="box"><h2>Languages</h2>${languageBar(langs.bar)}
-${langs.below.length ? html`<div class="muted small">Also: ${langs.below.map((l) => `${l.name} ${l.pct.toFixed(1)}%`).join(' · ')}</div>` : ''}
-<table class="datatable"><tbody>${[...langs.bar, ...langs.below].map((l) => html`<tr><td><svg width="10" height="10" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="${l.color}"/></svg> ${l.name}</td><td>${l.bytes.toLocaleString()} bytes</td><td>${l.files} files</td><td>${l.pct.toFixed(1)}%</td></tr>`)}</tbody></table>
+${insightsTabs(base, 'overview')}
+<section class="panesection"><h2>Languages</h2>${languageBar(langs.bar)}
+<div class="small"><a href="${base}/-/insights/languages">Language details</a></div>
 </section>
-<section class="box"><h2>Activity (52 weeks)</h2>${activitySvg}
-<h3>Day × hour punch card</h3><table class="punchtable"><tbody>${raw(punchRows)}</tbody></table>
+<section class="panesection"><h2>Activity (52 weeks)</h2>${activitySvg}
+<div class="small"><a href="${base}/-/insights/activity">Activity details and punch card</a></div>
 </section>
-<section class="box"><h2>Top contributors</h2>
-${contribs.slice(0, 20).map((c) => html`<div>${avatar(c.email, c.name, 20)} ${c.name} <span class="muted small">${c.commits} commits</span></div>`)}
+<section class="panesection"><h2>Top contributors</h2>
+${contribs.slice(0, 5).map((c) => html`<div>${avatar(c.email, c.name, 20)} ${c.name} <span class="muted small">${c.commits} commits</span></div>`)}
+<div class="small"><a href="${base}/-/insights/contributors">All contributors</a></div>
 </section>
-<section class="box"><h2>Code frequency</h2>${frag(codeFreqFrag, 'Load code frequency')}</section>`;
+<section class="panesection"><h2>Code frequency</h2>${frag(codeFreqFrag, 'Load code frequency')}</section>`;
   return repoLayout(state, repo, 'Insights', 'insights', body);
 }
 
@@ -80,11 +77,11 @@ export async function languagesPage(state: AppState, repo: Repo, refParam: strin
   const def = (await defaultBranch(repo)) ?? 'HEAD';
   const ref = refParam ?? def;
   const sha = await verifyCommit(repo, ref);
-  const langs = sha ? await computeLanguages(repo, sha) : { bar: [], below: [], totalBytes: 0 };
+  const langs = sha ? await computeLanguages(repo, sha) : { bar: [], below: [], totalBytes: 0, belowBytes: 0 };
   const body = html`<div class="pagehead"><h1>Languages</h1></div>
-<section class="box">${languageBar(langs.bar)}
-<table class="datatable"><thead><tr><th>Language</th><th>Bytes</th><th>Files</th><th>%</th></tr></thead><tbody>${[...langs.bar, ...langs.below].map((l) => html`<tr><td>${l.name}</td><td>${l.bytes.toLocaleString()}</td><td>${l.files}</td><td>${l.pct.toFixed(1)}%</td></tr>`)}</tbody></table>
-${langs.below.length ? html`<p class="muted small">Data/prose types (excluded from bar): ${langs.below.map((l) => l.name).join(', ')}</p>` : ''}</section>`;
+${insightsTabs(`/${escapeRepoId(repo.id)}`, 'languages')}
+<section class="panesection">${languageBar(langs.bar)}
+${languageTables(langs)}</section>`;
   return repoLayout(state, repo, 'Languages', 'insights', body);
 }
 
@@ -130,14 +127,16 @@ export async function contributorsPage(state: AppState, repo: Repo, refParam: st
     svg = `<svg width="420" height="92" viewBox="0 0 420 92" role="img" aria-label="Contributors per week">${rects}</svg>`;
   }
   const body = html`<div class="pagehead"><h1>Contributors</h1></div>
-${svg ? raw(svg) : ''}
+${insightsTabs(`/${escapeRepoId(repo.id)}`, 'contributors')}
+${svg ? html`<section class="panesection"><h2>Commits per week</h2>${raw(svg)}</section>` : ''}
+<section class="panesection"><h2>Authors</h2>
 <table class="datatable"><thead><tr><th></th><th>Author</th><th>Commits</th><th>First</th><th>Last</th></tr></thead><tbody>
 ${await Promise.all(contribs.map(async (c) => {
     const rows = await listCommits(repo, { ref, limit: 10000, author: c.email }).catch(() => []);
     const dates = rows.map((r) => r.committerDate).sort((a, b) => a - b);
     return `<tr><td>${avatar(c.email, c.name, 20).value}</td><td>${escapeHtml(c.name)} <span class="muted small">&lt;${escapeHtml(c.email)}&gt;</span></td><td>${c.commits}</td><td>${dates[0] ? fmtDate(dates[0]) : '—'}</td><td>${dates.length ? fmtDate(dates[dates.length - 1]) : '—'}</td></tr>`;
   })).then((rows) => raw(rows.join('')))}
-</tbody></table>`;
+</tbody></table></section>`;
   return repoLayout(state, repo, 'Contributors', 'insights', body);
 }
 
@@ -151,8 +150,23 @@ export async function activityPage(state: AppState, repo: Repo, refParam: string
     const k = new Date(c.committerDate * 1000).toISOString().slice(0, 10);
     byDay.set(k, (byDay.get(k) ?? 0) + 1);
   }
+  const punch = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  for (const c of commits) {
+    const d = new Date(c.committerDate * 1000);
+    punch[(d.getDay() + 6) % 7][d.getHours()]++;
+  }
+  const punchMax = Math.max(1, ...punch.flat());
+  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const punchRows = punch.map((row, di) =>
+    `<tr><th>${dayNames[di]}</th>` + row.map((v, hi) => {
+      const level = v === 0 ? 0 : Math.min(4, Math.ceil((v / punchMax) * 4));
+      return `<td><span class="punchcell punch-${level}" title="${dayNames[di]} ${hi}:00 — ${v} commits"></span></td>`;
+    }).join('') + '</tr>').join('');
   const body = html`<div class="pagehead"><h1>Activity</h1></div>
-<table class="datatable"><tbody>${[...byDay.entries()].sort().reverse().slice(0, 100).map(([d, n]) => html`<tr><td>${d}</td><td>${n} commits</td></tr>`)}</tbody></table>`;
+${insightsTabs(`/${escapeRepoId(repo.id)}`, 'activity')}
+<section class="panesection"><h2>Day × hour punch card</h2><table class="punchtable"><tbody>${raw(punchRows)}</tbody></table></section>
+<section class="panesection"><h2>Commits by day</h2>
+<table class="datatable"><tbody>${[...byDay.entries()].sort().reverse().slice(0, 100).map(([d, n]) => html`<tr><td>${d}</td><td>${n} commits</td></tr>`)}</tbody></table></section>`;
   return repoLayout(state, repo, 'Activity', 'insights', body);
 }
 
@@ -194,8 +208,8 @@ export async function globalActivityPage(state: AppState, params: URLSearchParam
   }
   const body = html`
 <div class="pagehead"><h1>Global activity</h1>
-<form method="get" class="toolbar"><label><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''}> Mine only</label><input name="date" type="date" value="${escapeHtml(dateFilter)}"><button type="submit">Filter</button></form></div>
-${[...groups.entries()].map(([label, list]) => html`<section class="commitgroup"><h3>${label}</h3><div class="box">${list.map((c) => html`<div class="tablerow"><a href="/${escapeRepoId(c.repo.id)}">${c.repo.name}</a> ${avatar(c.email, c.author, 18)} <a href="/${escapeRepoId(c.repo.id)}/-/commit/${c.sha}">${c.subject}</a> <span class="muted small">${c.author} · ${relTime(c.date)}</span></div>`)}</div></section>`)}
+<form method="get" class="toolbar"><label><input type="checkbox" name="mine" value="1" ${mine ? 'checked' : ''}> Mine only</label><label class="field"><span>Date:</span><input name="date" type="date" value="${escapeHtml(dateFilter)}"></label><button type="submit">Filter</button></form></div>
+${[...groups.entries()].map(([label, list]) => html`<section class="commitgroup"><h3>${label}</h3>${list.map((c) => html`<div class="tablerow"><a href="/${escapeRepoId(c.repo.id)}">${c.repo.name}</a> ${avatar(c.email, c.author, 18)} <a href="/${escapeRepoId(c.repo.id)}/-/commit/${c.sha}">${c.subject}</a> <span class="muted small">${c.author} · ${relTime(c.date)}</span></div>`)}</section>`)}
 ${top.length ? '' : html`<div class="box muted">No recent activity.</div>`}`;
   return layout(state, 'Activity', body);
 }

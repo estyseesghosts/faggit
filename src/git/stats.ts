@@ -5,6 +5,7 @@ import { runGit } from './exec';
 import { targetOf } from './repo';
 import { listAllFiles } from './tree';
 import { readBlobAt, decodeText } from './blob';
+import { revParseOid } from './catfile';
 import languagesData from '../render/languages.json';
 
 const LANG_RAW: unknown = languagesData;
@@ -27,7 +28,7 @@ function langByKey(key: string): LangInfo | null {
 export interface LangInfo { name: string; color: string; }
 
 /** Known data/prose types excluded from language bar. */
-const DATA_LANGS = new Set(['JSON', 'YAML', 'Markdown', 'CSV', 'TOML', 'XML', 'Text', 'Other']);
+const DATA_LANGS = new Set(['JSON', 'YAML', 'Markdown', 'CSV', 'TOML', 'XML', 'Text', 'Other', 'Ignore List', 'Git Attributes']);
 
 /** Looks up language by filename then extension (pure, testable). */
 export function languageForPath(path: string): LangInfo | null {
@@ -80,18 +81,123 @@ export function isVendoredPath(path: string): boolean {
 }
 
 /** Language aggregation result. */
-export interface LanguageStat { name: string; color: string; bytes: number; files: number; pct: number; }
-export interface LanguageResult { bar: LanguageStat[]; below: LanguageStat[]; totalBytes: number; }
+export interface LanguageStat {
+  name: string;
+  color: string;
+  bytes: number;
+  files: number;
+  /** Total lines across the language's files, or null when not counted. */
+  lines: number | null;
+  /**
+   * Percentage share rounded to one decimal. Bar entries are shares of the
+   * bar total and sum to 100.0; below entries are shares of all counted
+   * tracked bytes (bar + below).
+   */
+  pct: number;
+}
+
+export interface LanguageResult {
+  bar: LanguageStat[];
+  below: LanguageStat[];
+  /** Bytes counted toward the bar (programming/markup languages). */
+  totalBytes: number;
+  /** Bytes listed below the bar (data/prose/unknown). */
+  belowBytes: number;
+}
+
+/** Options for computeLanguages. */
+export interface ComputeLanguagesOptions {
+  /** Count lines via one `git grep -c` pass. Home summaries skip it. */
+  countLines?: boolean;
+}
+
+/** One counted file before aggregation. */
+interface LanguageFileRecord {
+  path: string;
+  size: number;
+  name: string;
+  color: string;
+  isData: boolean;
+}
+
+/** Running per-language totals before percentages are assigned. */
+interface LanguageAgg {
+  name: string;
+  color: string;
+  bytes: number;
+  files: number;
+  lines: number;
+  linesKnown: boolean;
+  linesComplete: boolean;
+  isData: boolean;
+}
+
+/** File cap for the line-count pass; beyond it lines stay null. */
+const MAX_LINE_COUNT_FILES = 20000;
+
+/** Memoized results by gitDir:sha:mode (a tree is immutable per sha). */
+const languageMemo = new Map<string, Promise<LanguageResult>>();
+const MAX_LANGUAGE_MEMO = 64;
+
+/**
+ * Parses `git grep -c -z` output. Format: `<rev>:<path>\0<count>\n` repeating,
+ * so after the first path each NUL-token is `<count>\n<rev>:<next-path>` and
+ * the last token is just `<count>\n`. Paths may contain `:` or `\n`.
+ */
+export function parseGrepLineCounts(text: string, rev: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  const prefix = `${rev}:`;
+  const stripRev = (head: string): string => (head.startsWith(prefix) ? head.slice(prefix.length) : head.slice(head.indexOf(':') + 1));
+  let pending: string | null = null;
+  for (const tok of text.split('\x00')) {
+    if (pending === null) {
+      pending = tok ? stripRev(tok) : null;
+      continue;
+    }
+    const nl = tok.indexOf('\n');
+    const count = Number.parseInt(nl >= 0 ? tok.slice(0, nl) : tok, 10);
+    if (pending && Number.isFinite(count)) counts.set(pending, count);
+    const head = nl >= 0 ? tok.slice(nl + 1) : '';
+    pending = head ? stripRev(head) : null;
+  }
+  return counts;
+}
+
+/** Resolves a ref to a commit sha (already-sha refs pass through). */
+async function resolveLanguageSha(repo: Repo, ref: string): Promise<string> {
+  if (/^[0-9a-f]{40}$/.test(ref) || /^[0-9a-f]{64}$/.test(ref)) return ref;
+  return (await revParseOid(targetOf(repo), `${ref}^{commit}`)) ?? ref;
+}
 
 /** Computes languages for a ref. */
-export async function computeLanguages(repo: Repo, ref: string): Promise<LanguageResult> {
-  const files = await listAllFiles(repo, ref);
+export async function computeLanguages(repo: Repo, ref: string, opts: ComputeLanguagesOptions = {}): Promise<LanguageResult> {
+  const countLines = opts.countLines ?? true;
+  const sha = await resolveLanguageSha(repo, ref);
+  const key = `${repo.gitDir}:${sha}:${countLines ? 'lines' : 'bytes'}`;
+  const hit = languageMemo.get(key);
+  if (hit) return hit;
+  const pending = computeLanguagesUncached(repo, sha, countLines).catch((e: unknown) => {
+    languageMemo.delete(key);
+    throw e instanceof Error ? e : new Error(String(e));
+  });
+  languageMemo.set(key, pending);
+  while (languageMemo.size > MAX_LANGUAGE_MEMO) {
+    const oldest = languageMemo.keys().next().value;
+    if (oldest === undefined) break;
+    languageMemo.delete(oldest);
+  }
+  return pending;
+}
+
+/** Uncached language computation at a commit sha. */
+async function computeLanguagesUncached(repo: Repo, sha: string, countLines: boolean): Promise<LanguageResult> {
+  const files = await listAllFiles(repo, sha);
   // check-attr batch for linguist overrides.
   const attrMap = new Map<string, Record<string, string>>();
-  const candidates = files.filter((f) => f.type === 'file' && f.size >= 0 && f.size < 2 * 1024 * 1024);
+  const candidates = files.filter((f) => (f.type === 'file' || f.type === 'exec') && f.size >= 0 && f.size < 2 * 1024 * 1024);
   if (candidates.length > 0 && candidates.length <= 20000) {
     const input = candidates.map((c) => c.path).join('\n') + '\n';
-    const r = await runGit(targetOf(repo), ['check-attr', `-z`, `--source=${ref}`, '--stdin', 'linguist-language', 'linguist-vendored', 'linguist-generated', 'linguist-documentation'], { input, maxBytes: 32 * 1024 * 1024 });
+    const r = await runGit(targetOf(repo), ['check-attr', `-z`, `--source=${sha}`, '--stdin', 'linguist-language', 'linguist-vendored', 'linguist-generated', 'linguist-documentation'], { input, maxBytes: 32 * 1024 * 1024 });
     if (r.ok) {
       const toks = r.text.split('\x00');
       // Format: path NUL attr NUL info NUL repeating.
@@ -104,10 +210,9 @@ export async function computeLanguages(repo: Repo, ref: string): Promise<Languag
       }
     }
   }
-  const agg = new Map<string, LanguageStat & { isData: boolean }>();
-  let total = 0;
+  const records: LanguageFileRecord[] = [];
   for (const f of files) {
-    if (f.type !== 'file' || f.size < 0) continue;
+    if ((f.type !== 'file' && f.type !== 'exec') || f.size < 0) continue;
     if (isVendoredPath(f.path)) continue;
     const attrs = attrMap.get(f.path) ?? {};
     if (attrs['linguist-vendored'] === 'true' || attrs['linguist-generated'] === 'true' || attrs['linguist-documentation'] === 'true') continue;
@@ -121,32 +226,81 @@ export async function computeLanguages(repo: Repo, ref: string): Promise<Languag
     if (!lang) {
       const base = f.path.split('/').pop() ?? '';
       if (!base.includes('.') && f.size <= 1024 * 1024) {
-        const bytes = await readBlobAt(repo, ref, f.path);
+        const bytes = await readBlobAt(repo, sha, f.path);
         if (bytes) lang = languageFromShebang(decodeText(bytes.slice(0, 512)).text);
       }
     }
     if (!lang) lang = { name: 'Other', color: '#999999' };
-    const cur = agg.get(lang.name) ?? { name: lang.name, color: lang.color, bytes: 0, files: 0, pct: 0, isData: DATA_LANGS.has(lang.name) };
-    cur.bytes += f.size;
-    cur.files += 1;
-    agg.set(lang.name, cur);
-    total += f.size;
+    records.push({ path: f.path, size: f.size, name: lang.name, color: lang.color, isData: DATA_LANGS.has(lang.name) });
   }
-  const all = [...agg.values()].sort((a, b) => b.bytes - a.bytes);
-  for (const a of all) a.pct = total > 0 ? Math.round((a.bytes / total) * 1000) / 10 : 0;
-  const barAll = all.filter((a) => !a.isData);
-  const below = all.filter((a) => a.isData);
-  let bar: LanguageStat[] = barAll.slice(0, 6);
+  // One grep pass counts lines per file (binary files are skipped by -I).
+  let lineCounts: Map<string, number> | null = null;
+  if (countLines && records.length > 0 && records.length <= MAX_LINE_COUNT_FILES) {
+    const r = await runGit(targetOf(repo), ['grep', '-c', '-z', '-I', '-e', '^', sha, '--'], { maxBytes: 64 * 1024 * 1024 });
+    if (r.ok) lineCounts = parseGrepLineCounts(r.text, sha);
+  }
+  const agg = new Map<string, LanguageAgg>();
+  let barTotal = 0;
+  let belowTotal = 0;
+  for (const rec of records) {
+    const cur = agg.get(rec.name) ?? {
+      name: rec.name, color: rec.color, bytes: 0, files: 0,
+      lines: 0, linesKnown: false, linesComplete: true, isData: rec.isData,
+    };
+    cur.bytes += rec.size;
+    cur.files += 1;
+    if (rec.isData) belowTotal += rec.size;
+    else barTotal += rec.size;
+    if (lineCounts) {
+      const c = lineCounts.get(rec.path);
+      if (c !== undefined) {
+        cur.lines += c;
+        cur.linesKnown = true;
+      } else if (rec.size === 0) {
+        cur.linesKnown = true;
+      } else {
+        cur.linesComplete = false;
+      }
+    }
+    agg.set(rec.name, cur);
+  }
+  const round1 = (n: number): number => Math.round(n * 10) / 10;
+  const toStat = (a: LanguageAgg, pct: number): LanguageStat => ({
+    name: a.name, color: a.color, bytes: a.bytes, files: a.files,
+    lines: a.linesKnown && a.linesComplete ? a.lines : null, pct,
+  });
+  const byBytesDesc = (a: LanguageAgg, b: LanguageAgg): number => b.bytes - a.bytes;
+  const barAll = [...agg.values()].filter((a) => !a.isData).sort(byBytesDesc);
+  const belowAll = [...agg.values()].filter((a) => a.isData).sort(byBytesDesc);
+  let barAggs = barAll.slice(0, 6);
   if (barAll.length > 6) {
     const rest = barAll.slice(6);
-    bar = [...barAll.slice(0, 6), {
+    barAggs = [...barAll.slice(0, 6), {
       name: 'Other', color: '#999999',
       bytes: rest.reduce((s, x) => s + x.bytes, 0),
       files: rest.reduce((s, x) => s + x.files, 0),
-      pct: Math.round(rest.reduce((s, x) => s + x.pct, 0) * 10) / 10,
+      lines: rest.reduce((s, x) => s + x.lines, 0),
+      linesKnown: rest.every((x) => x.linesKnown),
+      linesComplete: rest.every((x) => x.linesComplete),
+      isData: false,
     }];
   }
-  return { bar, below: below.map(({ isData: _d, ...rest }) => rest), totalBytes: total };
+  const bar: LanguageStat[] = barAggs.map((a) => toStat(a, barTotal > 0 ? round1((a.bytes / barTotal) * 100) : 0));
+  // Rounded shares can drift off 100.0; fold the residual into the largest.
+  if (bar.length > 0 && barTotal > 0) {
+    const residual = round1(100 - bar.reduce((s, l) => s + l.pct, 0));
+    if (residual !== 0) {
+      let largest = 0;
+      barAggs.forEach((a, i) => {
+        if (a.bytes > (barAggs[largest]?.bytes ?? 0)) largest = i;
+      });
+      const target = bar[largest];
+      if (target) target.pct = round1(target.pct + residual);
+    }
+  }
+  const trackedTotal = barTotal + belowTotal;
+  const below: LanguageStat[] = belowAll.map((a) => toStat(a, trackedTotal > 0 ? round1((a.bytes / trackedTotal) * 100) : 0));
+  return { bar, below, totalBytes: barTotal, belowBytes: belowTotal };
 }
 
 function colorForLanguageName(name: string): string {

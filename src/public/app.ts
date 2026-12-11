@@ -456,6 +456,38 @@ function initFilters(): void {
   updateViewed();
 }
 
+/** Collapsible panes: source lists and inspectors toggle a class on their grid (data-panes).
+    Buttons carry data-pane-toggle="<gridId>:<hiddenClass>"; state persists per class. */
+function initPanes(): void {
+  const sync = (attr: string, hidden: boolean): void => {
+    document.querySelectorAll(`[data-pane-toggle="${attr}"]`).forEach((b) => {
+      b.setAttribute('aria-expanded', String(!hidden));
+    });
+  };
+  document.querySelectorAll('[data-pane-toggle]').forEach((b) => {
+    const attr = b.getAttribute('data-pane-toggle') ?? '';
+    const [id, cls] = attr.split(':');
+    if (!id || !cls) return;
+    try {
+      if (localStorage.getItem(`gitshelf:pane:${cls}`) === '1') {
+        document.getElementById(id)?.classList.add(cls);
+        sync(attr, true);
+      }
+    } catch { /* ignore */ }
+  });
+  document.addEventListener('click', (ev) => {
+    const btn = (ev.target as HTMLElement).closest('[data-pane-toggle]') as HTMLElement | null;
+    if (!btn) return;
+    const attr = btn.getAttribute('data-pane-toggle') ?? '';
+    const [id, cls] = attr.split(':');
+    const grid = id ? document.getElementById(id) : null;
+    if (!grid || !cls) return;
+    const hidden = grid.classList.toggle(cls);
+    sync(attr, hidden);
+    try { localStorage.setItem(`gitshelf:pane:${cls}`, hidden ? '1' : '0'); } catch { /* ignore */ }
+  });
+}
+
 function updateViewed(): void {
   const boxes = document.querySelectorAll('[data-viewed]') as NodeListOf<HTMLInputElement>;
   const checked = [...boxes].filter((b) => b.checked).length;
@@ -472,6 +504,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initFragments();
   initKeyboard();
   initFilters();
+  initPanes();
   highlightCode();
   refreshTimes();
   window.setInterval(refreshTimes, 60000);

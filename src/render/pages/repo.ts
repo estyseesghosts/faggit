@@ -64,7 +64,7 @@ function treeSidebar(state: AppState, repo: Repo, ref: string, currentPath: stri
   void state;
   const fragUrl = `/_/frag/tree?repo=${encodeURIComponent(repo.id)}&ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(currentPath)}`;
   return html`<aside class="treesidebar">
-<div class="treesidehead"><strong>Files</strong> <a class="btn small" href="${fragUrl}" data-tree-toggle>Collapse</a></div>
+<div class="treesidehead"><strong>Files</strong> <button type="button" class="btn small" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Hide</button></div>
 <input type="search" placeholder="Filter files…" data-tree-filter aria-label="Filter files">
 <div class="treefragwrap">${frag(fragUrl, 'Load file tree')}</div>
 </aside>`;
@@ -76,7 +76,7 @@ async function latestCommitBar(repo: Repo, ref: string, path: string): Promise<R
   const c = path ? await lastCommitTouching(repo, ref, path) : await getCommit(repo, ref);
   if (!c) return html``;
   const total = await countCommits(repo, ref);
-  return html`<div class="latestcommit box">
+  return html`<div class="latestcommit panelead">
 ${avatar(c.authorEmail, c.authorName, 24)}
 <div class="lcmeta">
 <a href="${base}/-/commit/${c.sha}">${c.subject}</a>
@@ -130,7 +130,7 @@ async function readmePanel(repo: Repo, ref: string, dirPath: string, isWorktree:
     panels.push(html`<div class="readmefile"><h3>${name}</h3>${content}</div>`);
   }
   if (panels.length === 0) return html``;
-  return html`<section class="readmebox box"><div class="readmehead">${iconText('book')} Documents</div>${panels}</section>`;
+  return html`<section class="documents panesection" id="documents"><h2>${iconText('book')}Documents</h2>${panels}</section>`;
 }
 function iconText(_n: string): ReturnType<typeof html> { return html``; }
 
@@ -219,18 +219,16 @@ export async function treePage(
   const sidebar = treeSidebar(state, repo, ref, dirPath);
   const isRoot = !dirPath;
   const readme = (!repo.isBare && (isRoot || dirPath)) ? await readmePanel(repo, isWorktree ? (head.branch ?? def ?? 'HEAD') : ref, dirPath, isWorktree) : html``;
-  // Sidebar (About) only on root
-  let aboutSidebar = html``;
-  if (isRoot) {
-    aboutSidebar = await aboutSidebarHtml(state, repo, ref, sha);
-  }
+  // Consistent inspector on every tree page: full at the root, compact in subdirectories.
+  const aboutSidebar = await aboutSidebarHtml(state, repo, ref, sha, isRoot);
   const refNames = [...branches.map((b) => b.short), ...tags.map((t) => t.short), ...((await listRefs(repo, 'refs/remotes')).map((r) => r.short))];
   const extraRefs = repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }];
   const currentLabel = isWorktree ? ':worktree' : ref;
   const refBar = html`<div class="refbar">
-${refSelector(repo.id, currentLabel, refNames, extraRefs, 'tree')}
-<span class="muted small"><a href="${base}/-/branches">${branches.length} branches</a> · <a href="${base}/-/tags">${tags.length} tags</a></span>
-<button type="button" class="btn" data-finder-open data-repo="${escapeRepoId(repo.id)}" data-ref="${escapeHtml(ref)}">Go to file (t)</button>
+<span class="toolgroup">${refSelector(repo.id, currentLabel, refNames, extraRefs, 'tree')}
+<span class="muted small"><a href="${base}/-/branches">${branches.length} branches</a> · <a href="${base}/-/tags">${tags.length} tags</a></span></span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup"><button type="button" class="btn" data-finder-open data-repo="${escapeRepoId(repo.id)}" data-ref="${escapeHtml(ref)}">Go to file (t)</button>
 <details class="codedropdown"><summary class="btn">Code ▾</summary>
 <div class="menu">
 ${repo.worktreePath ? html`<div>Local path <code>${shortenHome(repo.worktreePath)}</code> ${copyButton(repo.worktreePath)}</div>` : ''}
@@ -238,8 +236,11 @@ ${repo.worktreePath ? html`<div>Local path <code>${shortenHome(repo.worktreePath
 ${remotes.map((r) => html`<div>${escapeHtml(r.name)} <code>${r.redactedFetch}</code> ${copyButton(r.redactedFetch)}</div>`)}
 <div><a href="${base}/-/archive/${encodeRef(ref)}.tar.gz">Download .tar.gz</a> · <a href="${base}/-/archive/${encodeRef(ref)}.zip">Download .zip</a></div>
 </div>
-</details>
-${isWorktree ? html`<a href="?ignored=${includeIgnored ? '0' : '1'}">${includeIgnored ? 'Hide ignored' : 'Show ignored'}</a>` : ''}
+</details></span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup"><button type="button" class="btn small" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button>
+<button type="button" class="btn small" data-pane-toggle="tree-layout:no-inspector" aria-expanded="true">Inspector</button></span>
+<span class="spanauto">${isWorktree ? html`<a class="btn small" href="?ignored=${includeIgnored ? '0' : '1'}">${includeIgnored ? 'Hide ignored' : 'Show ignored'}</a>` : ''}</span>
 </div>`;
   const commitShaForPath = sha;
   const pathItems: Array<{ label: string; path?: string; text?: string; badge?: string; badgeHref?: string }> = [];
@@ -263,7 +264,7 @@ ${banners.join('') ? raw(banners.map((b) => b.value).join('')) : ''}
 ${nestedNote ? (nestedNote as ReturnType<typeof html>) : ''}
 ${latest}
 ${refBar}
-<div class="treelayout">
+<div class="treelayout with-inspector" id="tree-layout" data-panes>
 ${sidebar}
 <div class="treemain">
 ${table}
@@ -271,15 +272,14 @@ ${readme}
 </div>
 ${aboutSidebar}
 </div>`;
-  // Wrap: if about sidebar present use two-col layout class handled in CSS (.treelayout has sidebar)
-  const layoutBody = html`<div class="${isRoot ? 'repohome-grid' : ''}">${bodyInner}</div>`;
+  const layoutBody = bodyInner;
   void lastCommits;
   void fileTableSortNote;
   return repoLayout(state, repo, `${repo.id}`, 'code', layoutBody, { pathItems });
 }
 
-/** About sidebar for repo root. */
-async function aboutSidebarHtml(state: AppState, repo: Repo, ref: string, sha: string | null): Promise<ReturnType<typeof html>> {
+/** Repository inspector pane. Full at the tree root; compact (no size/contributor/language scans) in subdirectories. */
+async function aboutSidebarHtml(state: AppState, repo: Repo, ref: string, sha: string | null, full = true): Promise<ReturnType<typeof html>> {
   const base = `/${escapeRepoId(repo.id)}`;
   const head = await headInfo(repo);
   const flags = await repoFlags(repo, head.branch ?? ref);
@@ -294,13 +294,13 @@ async function aboutSidebarHtml(state: AppState, repo: Repo, ref: string, sha: s
   const conflicted = statusEntries.filter((s) => s.kind === 'conflicted').length;
   const co = await countObjects(repo);
   let trackedBytes = 0;
-  if (sha) {
+  if (sha && full) {
     const { listAllFiles } = await import('../../git/tree');
     const all = await listAllFiles(repo, sha);
     trackedBytes = all.reduce((a, f) => a + Math.max(0, f.size), 0);
   }
-  const contrib = sha ? await contributors(repo, sha).catch(() => []) : [];
-  const langs = effRef && sha ? await computeLanguages(repo, sha).catch(() => ({ bar: [], below: [], totalBytes: 0 })) : { bar: [], below: [], totalBytes: 0 };
+  const contrib = full && sha ? await contributors(repo, sha).catch(() => []) : [];
+  const langs = full && effRef && sha ? await computeLanguages(repo, sha).catch(() => ({ bar: [], below: [], totalBytes: 0, belowBytes: 0 })) : { bar: [], below: [], totalBytes: 0, belowBytes: 0 };
   const upstream = head.branch ? (await listBranches(repo)).find((b) => b.short === head.branch)?.upstream : undefined;
   let abText = '';
   if (head.branch && upstream) {
@@ -317,7 +317,7 @@ ${repo.children.map((cid) => { const c = state.byId.get(cid); return c ? html`<d
   if (flags.lfs) flagsList.push('LFS');
   if (flags.sparse) flagsList.push('sparse checkout');
   if (flags.hasHooks) flagsList.push('has hooks');
-  return html`<aside class="aboutside">
+  return html`<aside class="aboutside" aria-label="Repository inspector">
 <section class="aboutsec"><h3>About</h3>
 ${desc ? html`<p>${desc}</p>` : ''}
 ${tl.homepage ? html`<p><a href="${escapeHtml(tl.homepage)}">${escapeHtml(tl.homepage)}</a></p>` : ''}
@@ -339,11 +339,12 @@ ${flags.operation ? html`<div class="warntext">${flags.operation}</div>` : ''}
 </section>
 ${repo.isBare ? '' : html`<section class="aboutsec"><h3>Working tree</h3><div class="small">Staged ${staged} · Modified ${modified} · Untracked ${untracked} · Conflicted ${conflicted}</div><a href="${base}/-/status">Status</a> · <a href="${base}/-/tree/%3Aworktree/">Browse working tree</a></section>`}
 <section class="aboutsec"><h3>Size</h3>
-<div class="small">.git objects: ${co['size'] ?? '—'} + pack ${co['size-pack'] ?? '—'} · Tracked: ${fmtBytes(trackedBytes)}</div>
+<div class="small">.git objects: ${co['size'] ?? '—'} + pack ${co['size-pack'] ?? '—'}${full ? html` · Tracked: ${fmtBytes(trackedBytes)}` : ''}</div>
+${full ? '' : html`<div class="small"><a href="${base}/-/about">Full size and internals</a></div>`}
 </section>
 ${flagsList.length ? html`<section class="aboutsec"><h3>Flags</h3><div>${flagsList.map((f) => html`<span class="badge">${f}</span>`)}</div></section>` : ''}
-${contrib.length ? html`<section class="aboutsec"><h3>Contributors</h3><div class="avatars">${contrib.slice(0, 12).map((c) => avatar(c.email, c.name, 24))}${contrib.length > 12 ? html`<span class="muted">+${contrib.length - 12}</span>` : ''}</div><a href="${base}/-/insights/contributors">All contributors</a></section>` : ''}
-${langs.bar.length ? html`<section class="aboutsec"><h3>Languages</h3>${languageBar(langs.bar)}</section>` : ''}
+${full && contrib.length ? html`<section class="aboutsec"><h3>Contributors</h3><div class="avatars">${contrib.slice(0, 12).map((c) => avatar(c.email, c.name, 24))}${contrib.length > 12 ? html`<span class="muted">+${contrib.length - 12}</span>` : ''}</div><a href="${base}/-/insights/contributors">All contributors</a></section>` : ''}
+${full && langs.bar.length ? html`<section class="aboutsec"><h3>Languages</h3>${languageBar(langs.bar)}</section>` : ''}
 ${related}
 </aside>`;
 }
@@ -507,7 +508,7 @@ export async function blobPage(
     if (truncated) mainBody = html`${mainBody}<div class="box muted">File too large to display fully (${fmtBytes(bytes.length)} shown). <a href="${base}/-/raw/${encodeRef(ref)}/${encPath(relPath)}?download=1">Download raw</a></div>`;
     if (decoded.note) mainBody = html`${mainBody}<div class="muted small">${decoded.note}</div>`;
     if (isWorktree) {
-      mainBody = html`${mainBody}<div class="box"><a href="${base}/-/status">Changes vs HEAD</a> · <a href="${base}/-/blob/%3Aworktree/${encPath(relPath)}?diff=1">Show diff vs HEAD</a></div>`;
+      mainBody = html`${mainBody}<div class="panelead"><a href="${base}/-/status">Changes vs HEAD</a> · <a href="${base}/-/blob/%3Aworktree/${encPath(relPath)}?diff=1">Show diff vs HEAD</a></div>`;
       if (params.get('diff') === '1') {
         const { diffWorktree } = await import('../../git/diff');
         const all = await diffWorktree(repo, false, { maxDiffBytes: state.config.maxDiffBytes });
@@ -521,23 +522,26 @@ export async function blobPage(
   }
   const body = html`
 <div class="pagehead">${breadcrumbs(repo.id, 'blob', ref, relPath)} ${kindBadges(repo)}</div>
-${last ? html`<div class="latestcommit box">${avatar(last.authorEmail, last.authorName, 24)} <a href="${base}/-/commit/${last.sha}">${last.subject}</a> <span class="muted small">${last.authorName} · ${relTime(last.committerDate)} · ${fileContribCount} contributors</span></div>` : ''}
+${last ? html`<div class="latestcommit panelead">${avatar(last.authorEmail, last.authorName, 24)} <a href="${base}/-/commit/${last.sha}">${last.subject}</a> <span class="muted small">${last.authorName} · ${relTime(last.committerDate)} · ${fileContribCount} contributors</span></div>` : ''}
 <div class="blobbar">
-${hasPreview ? html`<span class="segmented">${seg('Preview', 'preview', showPreview)}${seg('Code', 'code', !showPreview)}</span>` : ''}
-<a class="seg" href="${base}/-/blame/${encodeRef(ref)}/${encPath(relPath)}">Blame</a>
-<span class="muted small">${lineCount} lines (${fmtBytes(bytes.length)})${worktreeSymlinkTarget ? html` · symlink → ${worktreeSymlinkTarget}` : ''}</span>
-<a class="btn small" href="${base}/-/raw/${encodeRef(ref)}/${encPath(relPath)}">Raw</a>
+${hasPreview ? html`<span class="segmented" role="group" aria-label="View">${seg('Preview', 'preview', showPreview)}${seg('Code', 'code', !showPreview)}</span>` : ''}
+<span class="toolgroup">${refSelector(repo.id, ref, refNames, repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blob')}</span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup"><a class="btn small" href="${base}/-/blame/${encodeRef(ref)}/${encPath(relPath)}">Blame</a>
+<button type="button" class="btn small" data-pane-toggle="tree-layout:no-source" aria-expanded="true">Files</button></span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup"><a class="btn small" href="${base}/-/raw/${encodeRef(ref)}/${encPath(relPath)}">Raw</a>
 ${copyButton(text, 'Copy contents')}
 <a class="btn small" href="${base}/-/raw/${encodeRef(ref)}/${encPath(relPath)}?download=1">Download</a>
-<a class="btn small" href="${historyHref}">History</a>
 ${sha && !isWorktree ? html`<a class="btn small" href="${base}/-/blob/${sha}/${encPath(relPath)}">Permalink</a>` : ''}
-${remoteFileUrl ? html`<a class="btn small" href="${remoteFileUrl}">View on remote</a>` : notPushed ? html`<span class="muted small" title="This commit is not on any remote-tracking branch">not pushed to remote</span>` : ''}
-<label class="muted small"><input type="checkbox" data-wrap-toggle> Soft wrap</label>
+${remoteFileUrl ? html`<a class="btn small" href="${remoteFileUrl}">View on remote</a>` : notPushed ? html`<span class="muted small" title="This commit is not on any remote-tracking branch">not pushed to remote</span>` : ''}</span>
+<span class="spanauto"><label class="muted small"><input type="checkbox" data-wrap-toggle> Soft wrap</label></span>
 </div>
-<div class="treelayout">
+<div class="treelayout" id="tree-layout" data-panes>
 ${treeSidebar(state, repo, ref, relPath.split('/').slice(0, -1).join('/'))}
-<div class="treemain">${refSelector(repo.id, ref, refNames, repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blob')}${mainBody}</div>
-</div>`;
+<div class="treemain">${mainBody}</div>
+</div>
+<div class="panebottom"><span class="muted small">${lineCount} lines (${fmtBytes(bytes.length)})${worktreeSymlinkTarget ? html` · symlink → ${worktreeSymlinkTarget}` : ''}</span><a class="btn small" href="${historyHref}">History</a></div>`;
   void diskAbsent;
   return repoLayout(state, repo, relPath, 'code', body, { pathItems });
 }
@@ -637,11 +641,12 @@ export async function blamePage(
   const body = html`
 <div class="pagehead">${breadcrumbs(repo.id, 'blame', ref, relPath)}</div>
 <div class="blobbar">
-<a class="btn small" href="${base}/-/blob/${encodeRef(ref)}/${encPath(relPath)}">Code</a>
-<a class="btn small" href="${base}/-/blame/${encodeRef(ref)}/${encPath(relPath)}?ignore=${ignore ? '0' : '1'}">${ignore ? 'Show ignored revisions' : 'Apply .git-blame-ignore-revs'}</a>
-<span class="muted small">${lines.length} lines</span>
+<span class="toolgroup"><a class="btn small" href="${base}/-/blob/${encodeRef(ref)}/${encPath(relPath)}">Code</a>
+${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blame')}</span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup"><a class="btn small" href="${base}/-/blame/${encodeRef(ref)}/${encPath(relPath)}?ignore=${ignore ? '0' : '1'}">${ignore ? 'Show ignored revisions' : 'Apply .git-blame-ignore-revs'}</a>
+<span class="muted small">${lines.length} lines</span></span>
 </div>
-${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], repo.isBare ? [] : [{ label: 'Working tree', value: ':worktree' }], 'blame')}
 ${blameView(repo, lines, ref)}`;
   void sha;
   return repoLayout(state, repo, `Blame ${relPath}`, 'code', body, { pathItems });

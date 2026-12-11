@@ -81,27 +81,31 @@ export async function commitsPage(
     return `${base}/-/commits/${encodeRef(ref)}/${relPath ? encPath(relPath) : ''}?${p.toString()}`;
   })() : null;
   const form = html`<form class="toolbar wrap" method="get">
-<input name="author" value="${author}" placeholder="Author (name/email)" list="authors">
+<span class="toolgroup">
+<label class="field"><span>Author:</span><input name="author" value="${author}" placeholder="Name/email" list="authors"></label>
 <datalist id="authors">${[...authorSet.entries()].map(([email, name]) => html`<option value="${escapeHtml(email)}">${name}</option>`)}</datalist>
-<input name="since" value="${since}" placeholder="Since (e.g. 2024-01-01)">
-<input name="until" value="${until}" placeholder="Until">
-<input name="grep" value="${grepQ}" placeholder="Message search">
-<input name="S" value="${pickaxe}" placeholder="Pickaxe -S">
-<input name="G" value="${regexG}" placeholder="Regex -G">
+<label class="field"><span>Since:</span><input name="since" value="${since}" placeholder="2024-01-01"></label>
+<label class="field"><span>Until:</span><input name="until" value="${until}" placeholder="2024-12-31"></label>
+<label class="field"><span>Message:</span><input name="grep" value="${grepQ}" placeholder="Search"></label>
+<label class="field"><span>Pickaxe -S:</span><input name="S" value="${pickaxe}"></label>
+<label class="field"><span>Regex -G:</span><input name="G" value="${regexG}"></label>
+</span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup">
 <label><input type="checkbox" name="firstparent" value="1" ${firstParent ? 'checked' : ''}> first-parent</label>
 <label><input type="checkbox" name="nomerges" value="1" ${noMerges ? 'checked' : ''}> no merges</label>
 <label><input type="checkbox" name="graph" value="1" ${graph ? 'checked' : ''}> graph</label>
-<button type="submit">Filter</button>
-${total !== null ? html`<span class="muted">${total.toLocaleString()} commits</span>` : ''}
+</span>
+<span class="spanauto"><button type="submit">Filter</button></span>
 </form>`;
   const body = html`
 <div class="pagehead"><h1>Commits ${relPath ? html`<span class="muted">· ${relPath}</span>` : ''}</h1>
 ${refSelector(repo.id, ref, [...branches.map((b) => b.short), ...tags.map((t) => t.short)], [], 'commits')}
-<a class="btn small" href="${base}/-/graph/${encodeRef(ref)}">Graph view</a>
+<a class="btn small spanauto" href="${base}/-/graph/${encodeRef(ref)}">Graph view</a>
 </div>
 ${form}
 <div class="commitslayout">${graphHtml}<div class="commitsmain">${rowsByGroup.length ? rowsByGroup : html`<div class="box muted">No commits match.</div>`}</div></div>
-${pager(newerHref, olderHref)}`;
+<div class="panebottom"><span class="muted small">${total !== null ? html`${total.toLocaleString()} commits` : html`${commits.length} shown`}</span>${pager(newerHref, olderHref)}</div>`;
   const pathItems = repo.worktreePath
     ? [{ label: 'Worktree', path: repo.worktreePath }, { label: 'Git dir', path: repo.gitDir }]
     : [{ label: 'Git dir', path: repo.gitDir }];
@@ -164,13 +168,13 @@ ${signatureBadge(c.signature)}
 <span>Parents: ${c.parents.length ? parentLinks : '<span class="muted">root commit (no parent)</span>'} (${c.parents.length} parent${c.parents.length === 1 ? '' : 's'})</span>
 <span><code>${c.sha}</code> ${copyButton(c.sha)}</span>
 ${describe ? html`<span class="muted">${escapeHtml(describe)}</span>` : ''}
-<a class="btn small" href="${base}/-/tree/${sha}/">Browse files</a>
+<span class="toolgroup"><a class="btn small" href="${base}/-/tree/${sha}/">Browse files</a>
 <a class="btn small" href="${base}/-/commit/${sha}.patch">.patch</a>
-<a class="btn small" href="${base}/-/commit/${sha}.diff">.diff</a>
+<a class="btn small" href="${base}/-/commit/${sha}.diff">.diff</a></span>
 ${remoteCommitUrl ? html`<a class="btn small" href="${remoteCommitUrl}">View on remote</a>` : notPushed ? html`<span class="muted small">not pushed to remote</span>` : ''}
 </div>
 <div class="muted small">Contained in: ${contained.length ? contained.map((x) => html`<span class="badge">${x.replace(/^refs\/(heads|tags)\//, '')}</span>`) : html`<span data-frag-contained="${sha}">not on any branch</span>`}</div>
-${notes ? html`<div class="box notes"><strong>Notes</strong><pre>${notes}</pre></div>` : ''}
+${notes ? html`<section class="panesection notes"><h3>Notes</h3><pre>${notes}</pre></section>` : ''}
 ${isMerge ? html`<div class="mergetoggle">Merge diff:
 <a href="${base}/-/commit/${sha}">first parent</a> ·
 ${c.parents.map((p, i) => html`<a href="${base}/-/commit/${sha}?parent=${i}">parent ${i + 1} (${shortSha(p)})</a>`).join(' · ')} ·
@@ -203,12 +207,12 @@ export async function comparePage(
     else if (spec.includes('..')) { const p = spec.split('..'); baseName = p[0]; headName = p.slice(1).join('..'); dots = '..'; }
   }
   if (!spec && !params.get('base') && !params.get('head')) {
-    const picker = html`<div class="box"><h1>Compare</h1>
+    const picker = html`<div><h1>Compare</h1>
 <form method="get" action="${base}/-/compare">
-<label>Base <select name="base">${refNames.map((r) => html`<option value="${escapeHtml(r)}" ${r === baseName ? 'selected' : ''}>${r}</option>`)}</select></label>
-<label>Head <select name="head">${refNames.map((r) => html`<option value="${escapeHtml(r)}" ${r === headName ? 'selected' : ''}>${r}</option>`)}</select></label>
-<label><select name="dots"><option value="..." ${dots === '...' ? 'selected' : ''}>... (three-dot)</option><option value=".." ${dots === '..' ? 'selected' : ''}>.. (two-dot)</option></select></label>
-<button type="submit">Compare</button>
+<label class="fieldrow"><span>Base:</span><select name="base">${refNames.map((r) => html`<option value="${escapeHtml(r)}" ${r === baseName ? 'selected' : ''}>${r}</option>`)}</select></label>
+<label class="fieldrow"><span>Head:</span><select name="head">${refNames.map((r) => html`<option value="${escapeHtml(r)}" ${r === headName ? 'selected' : ''}>${r}</option>`)}</select></label>
+<label class="fieldrow"><span>Range:</span><select name="dots"><option value="..." ${dots === '...' ? 'selected' : ''}>... (three-dot)</option><option value=".." ${dots === '..' ? 'selected' : ''}>.. (two-dot)</option></select></label>
+<div class="modal-actions"><button type="submit">Compare</button></div>
 </form></div>`;
     return repoLayout(state, repo, 'Compare', 'code', picker);
   }
@@ -240,18 +244,18 @@ export async function comparePage(
   const swapHref = `${base}/-/compare/${encodeURIComponent(headName)}...${encodeURIComponent(baseName)}`;
   const body = html`
 <div class="pagehead"><h1>Compare ${escapeHtml(baseName)} ${dots} ${escapeHtml(headName)}</h1>
-<a class="btn small" href="${swapHref}">Swap</a>
+<a class="btn small spanauto" href="${swapHref}">Swap</a>
 <span class="muted small">${dots === '...' ? (mergeBase ? html`Merge base <code>${shortSha(mergeBase)}</code>` : '') : ''}</span>
 </div>
-<div class="box">
+<div class="panelead">
 <p>${escapeHtml(headName)} is <strong>${headAhead} ahead</strong>, <strong>${headBehind} behind</strong> ${escapeHtml(baseName)} · ${commits.length} commits · ${files.length} files changed · <span class="add">+${added}</span> <span class="del">−${deleted}</span> · ${contributorsSet.size} contributor${contributorsSet.size === 1 ? '' : 's'}</p>
-<form method="get" action="${base}/-/compare">
-<label>Base <input name="base" value="${escapeHtml(baseName)}"></label>
-<label>Head <input name="head" value="${escapeHtml(headName)}"></label>
-<label><select name="dots"><option value="..." ${dots === '...' ? 'selected' : ''}>...</option><option value=".." ${dots === '..' ? 'selected' : ''}>..</option></select></label>
-<button type="submit">Compare</button>
-</form>
 </div>
+<form method="get" action="${base}/-/compare" class="toolbar">
+<label class="field"><span>Base:</span><input name="base" value="${escapeHtml(baseName)}"></label>
+<label class="field"><span>Head:</span><input name="head" value="${escapeHtml(headName)}"></label>
+<label class="field"><span>Range:</span><select name="dots"><option value="..." ${dots === '...' ? 'selected' : ''}>...</option><option value=".." ${dots === '..' ? 'selected' : ''}>..</option></select></label>
+<span class="spanauto"><button type="submit">Compare</button></span>
+</form>
 ${groups.map(([label, list]) => commitGroup(label, list.map((c) => commitRow(repo, c))))}
 ${diffView(repo, files, { ctxTag: `${baseSha}:${headSha}`, viewNewRef: headSha, viewOldRef: from })}`;
   return repoLayout(state, repo, 'Compare', 'code', body);

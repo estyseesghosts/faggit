@@ -10,7 +10,8 @@ import { parseGrepZ } from '../src/git/grep';
 import { parseLfsPointer } from '../src/git/blob';
 import { parseRemoteUrl, redactUrl, redactText, webTypeForHost, webUrls, webBaseFor } from '../src/git/remotes';
 import { detectLicenseText, normalizeLicenseField } from '../src/git/meta';
-import { languageForPath, languageFromShebang, isVendoredPath } from '../src/git/stats';
+import { languageForPath, languageFromShebang, isVendoredPath, parseGrepLineCounts } from '../src/git/stats';
+import { languageBar } from '../src/render/components/common';
 import { splitHighlightedLines } from '../src/render/highlight';
 import { escapeHtml, html, raw } from '../src/render/html';
 import { sanitizeMarkdownHtml, renderMarkdown } from '../src/render/markdown';
@@ -161,6 +162,38 @@ describe('languages', () => {
   test('vendored heuristics', () => {
     expect(isVendoredPath('node_modules/x.js')).toBe(true);
     expect(isVendoredPath('src/x.js')).toBe(false);
+  });
+});
+
+describe('grep line-count parser', () => {
+  test('parses git grep -c -z output (colon/newline in paths)', () => {
+    const text = 'rev:src/a.ts\x005\nrev:dir/b:name.ts\x003\nrev:multi\nline.ts\x001\n';
+    const counts = parseGrepLineCounts(text, 'rev');
+    expect(counts.get('src/a.ts')).toBe(5);
+    expect(counts.get('dir/b:name.ts')).toBe(3);
+    expect(counts.get('multi\nline.ts')).toBe(1);
+    expect(counts.size).toBe(3);
+  });
+  test('empty output parses to empty map', () => {
+    expect(parseGrepLineCounts('', 'rev').size).toBe(0);
+  });
+});
+
+describe('language bar hover', () => {
+  test('shows lines/bytes/files breakdown on bar segment and legend', () => {
+    const out = languageBar([
+      { name: 'Rust', color: '#dea584', pct: 61.2, lines: 1234, bytes: 5678, files: 3 },
+      { name: 'Shell', color: '#89e051', pct: 38.8, lines: 1, bytes: 19, files: 1 },
+    ]).value;
+    expect(out.split('Rust 61.2% · 1,234 lines · 5,678 bytes · 3 files').length - 1).toBe(2);
+    expect(out).toContain('Shell 38.8% · 1 line · 19 bytes · 1 file');
+  });
+  test('omits lines when not counted', () => {
+    const out = languageBar([
+      { name: 'Other', color: '#999999', pct: 100, lines: null, bytes: 100, files: 2 },
+    ]).value;
+    expect(out).toContain('Other 100.0% · 100 bytes · 2 files');
+    expect(out).not.toContain('lines');
   });
 });
 

@@ -35,7 +35,7 @@ export async function statusPage(state: AppState, repo: Repo, params: URLSearchP
   const unstagedFiles = await diffWorktree(repo, false, opts).catch(() => []);
   const opBanner = flags.operation ? banner('warn', html`${flags.operation}`) : '';
   const section = (title: string, files: Awaited<ReturnType<typeof diffWorktree>>, emptyText: string): ReturnType<typeof html> => {
-    if (files.length === 0) return html`<section class="box"><h2>${title}</h2><p class="muted">${emptyText}</p></section>`;
+    if (files.length === 0) return html`<section class="panesection"><h2>${title}</h2><p class="muted">${emptyText}</p></section>`;
     return html`<section><h2>${title}</h2>${diffView(repo, files, { ctxTag: title, viewNewRef: ':worktree' })}</section>`;
   };
   const untrackedList = untracked.length
@@ -45,12 +45,12 @@ export async function statusPage(state: AppState, repo: Repo, params: URLSearchP
     ? html`<ul>${conflicted.map((e) => html`<li>${e.path} <span class="badge">conflicted</span></li>`)}</ul>` : '';
   const body = html`
 <div class="pagehead"><h1>Status</h1> <span class="muted">${entries.length} change${entries.length === 1 ? '' : 's'}</span>
-<a class="btn small" href="${base}/-/tree/%3Aworktree/">Browse working tree</a></div>
+<a class="btn small spanauto" href="${base}/-/tree/%3Aworktree/">Browse working tree</a></div>
 ${opBanner ? (opBanner as ReturnType<typeof html>) : ''}
-${conflictList ? html`<section class="box"><h2>Conflicted</h2>${conflictList}</section>` : ''}
+${conflictList ? html`<section class="panesection"><h2>Conflicted</h2>${conflictList}</section>` : ''}
 ${section('Staged', stagedFiles, `No staged changes. (${stagedEntries.length} entries)`)}
 ${section('Unstaged', unstagedFiles, `No unstaged changes. (${unstagedEntries.length} entries)`)}
-<section class="box"><h2>Untracked</h2>${untrackedList}</section>`;
+<section class="panesection"><h2>Untracked</h2>${untrackedList}</section>`;
   const pathItems = repo.worktreePath ? [{ label: 'Worktree', path: repo.worktreePath }] : [];
   return repoLayout(state, repo, 'Status', 'status', body, { pathItems });
 }
@@ -86,7 +86,7 @@ export async function stashDetailPage(state: AppState, repo: Repo, n: number): P
   if (s.parents[2]) untrackedFiles = await diffCommit(repo, s.parents[2], { maxDiffBytes: state.config.maxDiffBytes, parent: null }).catch(() => []);
   const body = html`
 <div class="pagehead"><h1>${s.selector}</h1></div>
-<div class="box"><p>${s.message}</p>
+<div class="panelead"><p>${s.message}</p>
 <div class="muted small">${c ? `${c.authorName} · ${fmtDate(c.committerDate)}` : ''} · branch ${s.branch} · <code>${shortSha(s.sha)}</code></div>
 <div class="small"><code>git -C ${shortenHome(repo.worktreePath ?? repo.gitDir)} stash show -p ${s.selector}</code> ${copyButton(`git -C ${repo.worktreePath ?? repo.gitDir} stash show -p ${s.selector}`)}</div>
 </div>
@@ -160,7 +160,7 @@ export async function reflogPage(state: AppState, repo: Repo, params: URLSearchP
   }
   const body = html`
 <div class="pagehead"><h1>Reflog</h1></div>
-<form method="get" class="toolbar"><label>Ref <select name="ref"><option value="HEAD" ${refParam === 'HEAD' ? 'selected' : ''}>HEAD</option>${branches.map((b) => html`<option value="${escapeHtml(b.short)}" ${refParam === b.short ? 'selected' : ''}>${b.short}</option>`)}</select></label><button type="submit">Show</button></form>
+<form method="get" class="toolbar"><label class="field"><span>Ref:</span><select name="ref"><option value="HEAD" ${refParam === 'HEAD' ? 'selected' : ''}>HEAD</option>${branches.map((b) => html`<option value="${escapeHtml(b.short)}" ${refParam === b.short ? 'selected' : ''}>${b.short}</option>`)}</select></label><button type="submit">Show</button></form>
 <table class="datatable"><thead><tr><th>Selector</th><th>Action</th><th>Commit</th><th>Date</th></tr></thead><tbody>${rows.length ? rows : html`<tr><td colspan="4" class="muted">No reflog entries (or ref unavailable).</td></tr>`}</tbody></table>`;
   return repoLayout(state, repo, 'Reflog', 'reflog', body);
 }
@@ -189,27 +189,27 @@ export async function aboutPage(state: AppState, repo: Repo): Promise<string> {
   const tl = await repoTopicsLicense(repo, ref).catch(() => ({ topics: [], license: null, homepage: '' }));
   const body = html`
 <div class="pagehead"><h1>About / internals</h1></div>
-<section class="box"><h2>Repository</h2>
-<div class="small">
-<div>Worktree: ${repo.worktreePath ? html`<code>${shortenHome(repo.worktreePath)}</code> ${copyButton(repo.worktreePath, '')}` : '(bare)'}</div>
-<div>Git dir: <code>${shortenHome(repo.gitDir)}</code> ${copyButton(repo.gitDir, '')}</div>
-<div>Common dir: <code>${shortenHome(repo.commonDir)}</code> ${copyButton(repo.commonDir, '')}</div>
-<div>HEAD: ${head.branch ? html`<code>${head.branch}</code>` : head.detached ? html`<code>${head.sha ?? ''}</code>` : 'unborn'}</div>
-<div>Description: ${desc || '—'}</div>
-<div>License: ${tl.license ?? '—'} · Topics: ${tl.topics.join(', ') || '—'}</div>
-<div>Flags: ${[flags.shallow ? 'shallow' : '', flags.partial ? 'partial' : '', flags.lfs ? 'LFS' : '', flags.sparse ? 'sparse' : ''].filter(Boolean).join(', ') || '—'}</div>
-<div>Is shallow: ${isShallowR.ok ? escapeHtml(isShallowR.text.trim()) : '—'} · Shallow boundary: ${shallow.length} commits</div>
-${shallow.length ? html`<div class="small">${shallow.slice(0, 20).map((s) => html`<code>${shortSha(s)}</code>`)}</div>` : ''}
-</div></section>
-<section class="box"><h2>Objects</h2>
+<section class="panesection"><h2>Repository</h2>
+<dl class="kv small">
+<dt>Worktree:</dt><dd>${repo.worktreePath ? html`<code>${shortenHome(repo.worktreePath)}</code> ${copyButton(repo.worktreePath, '')}` : '(bare)'}</dd>
+<dt>Git dir:</dt><dd><code>${shortenHome(repo.gitDir)}</code> ${copyButton(repo.gitDir, '')}</dd>
+<dt>Common dir:</dt><dd><code>${shortenHome(repo.commonDir)}</code> ${copyButton(repo.commonDir, '')}</dd>
+<dt>HEAD:</dt><dd>${head.branch ? html`<code>${head.branch}</code>` : head.detached ? html`<code>${head.sha ?? ''}</code>` : 'unborn'}</dd>
+<dt>Description:</dt><dd>${desc || '—'}</dd>
+<dt>License:</dt><dd>${tl.license ?? '—'}</dd>
+<dt>Topics:</dt><dd>${tl.topics.join(', ') || '—'}</dd>
+<dt>Flags:</dt><dd>${[flags.shallow ? 'shallow' : '', flags.partial ? 'partial' : '', flags.lfs ? 'LFS' : '', flags.sparse ? 'sparse' : ''].filter(Boolean).join(', ') || '—'}</dd>
+<dt>Shallow:</dt><dd>${isShallowR.ok ? escapeHtml(isShallowR.text.trim()) : '—'} · ${shallow.length} boundary commits${shallow.length ? html` ${shallow.slice(0, 20).map((s) => html`<code>${shortSha(s)}</code>`)}` : ''}</dd>
+</dl></section>
+<section class="panesection"><h2>Objects</h2>
 <table class="datatable"><tbody>${Object.entries(co).map(([k, v]) => html`<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`)}</tbody></table>
 <h3>Pack files</h3>
 ${packs.length ? html`<table class="datatable"><tbody>${packs.map((p) => html`<tr><td><code>${p.name}</code> ${copyButton(join(repo.commonDir, 'objects', 'pack', p.name), '')}</td><td>${fmtBytes(p.size)}</td><td>${p.keep ? '<span class="badge">.keep</span>' : ''} ${p.promisor ? '<span class="badge">.promisor</span>' : ''}</td></tr>`)}</tbody></table>` : '<p class="muted">No packs.</p>'}
 </section>
-<section class="box"><h2>Config (redacted, read-only)</h2><pre class="configview">${escapeHtml(cfg)}</pre></section>
-<section class="box"><h2>info/exclude</h2><pre>${escapeHtml(exclude || '(empty)')}</pre></section>
-${gitattributes ? html`<section class="box"><h2>.gitattributes at HEAD</h2><pre>${escapeHtml(gitattributes)}</pre></section>` : ''}
-<section class="box"><h2>Hooks present</h2><div>${hooks.length ? hooks.map((h) => html`<code>${h}</code>`) : '<span class="muted">None (samples only).</span>'}</div></section>
-${extensions ? html`<section class="box"><h2>Extensions</h2><pre>${escapeHtml(extensions)}</pre></section>` : ''}`;
+<section class="panesection"><h2>Config (redacted, read-only)</h2><pre class="configview">${escapeHtml(cfg)}</pre></section>
+<section class="panesection"><h2>info/exclude</h2><pre>${escapeHtml(exclude || '(empty)')}</pre></section>
+${gitattributes ? html`<section class="panesection"><h2>.gitattributes at HEAD</h2><pre>${escapeHtml(gitattributes)}</pre></section>` : ''}
+<section class="panesection"><h2>Hooks present</h2><div>${hooks.length ? hooks.map((h) => html`<code>${h}</code>`) : '<span class="muted">None (samples only).</span>'}</div></section>
+${extensions ? html`<section class="panesection"><h2>Extensions</h2><pre>${escapeHtml(extensions)}</pre></section>` : ''}`;
   return repoLayout(state, repo, 'About', 'about', body);
 }

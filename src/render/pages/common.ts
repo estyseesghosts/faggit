@@ -51,10 +51,9 @@ export async function repoLayout(
   const tabs = repoTabs(repo, activeTab, counts, def ?? 'HEAD');
   const pathItems = opts.pathItems ?? defaultPathItems(repo);
   const pb = pathBar(pathItems);
-  const fullBody = html`${header}${body}`;
-  void tabs; void pb;
-  // layout() expects tabs+pathbar slots; build combined top section raw.
-  return layout(state, title, fullBody, { tabs: raw(`${header.value}${tabs.value}`), pathbar: pb });
+  // One repo frame (header + tabs + PathBar) in the layout tabs slot; the body slot is the pane only.
+  const frame = raw(`<div class="repoframe">${header.value}${tabs.value}${pb.value}</div>`);
+  return layout(state, title, body, { tabs: frame });
 }
 
 /** Default PathBar items for repo pages. */

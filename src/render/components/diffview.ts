@@ -116,16 +116,18 @@ export function diffView(repo: Repo, files: DiffFile[], opts: { ctxTag: string; 
     return html`<li><input type="checkbox" data-viewed="${opts.ctxTag}:${p}"> <span class="badge status-${statusClass(f.status)}">${f.status}</span> <a href="#diff-${escapeHtml(p.replace(/[^\w.-]+/g, '-'))}">${p}</a> <span class="add">+${Math.max(0, f.added)}</span><span class="del">−${Math.max(0, f.deleted)}</span></li>`;
   });
   const controls = html`<div class="diffcontrols">
-<a class="btn small" href="?${new URLSearchParams({ ...(opts.split ? {} : { split: '1' }), ...(opts.whitespace ? { w: '1' } : {}) }).toString()}">${opts.split ? 'Unified view' : 'Split view'}</a>
-<a class="btn small" href="?${new URLSearchParams({ ...(opts.split ? { split: '1' } : {}), ...(opts.whitespace ? {} : { w: '1' }) }).toString()}">Ignore whitespace</a>
-<span class="muted" data-viewed-progress>0 / ${shown.length} viewed</span>
+<span class="toolgroup"><a class="btn small" href="?${new URLSearchParams({ ...(opts.split ? {} : { split: '1' }), ...(opts.whitespace ? { w: '1' } : {}) }).toString()}">${opts.split ? 'Unified view' : 'Split view'}</a>
+<a class="btn small" href="?${new URLSearchParams({ ...(opts.split ? { split: '1' } : {}), ...(opts.whitespace ? {} : { w: '1' }) }).toString()}">Ignore whitespace</a></span>
+<span class="toolsep" aria-hidden="true"></span>
+<span class="toolgroup"><button type="button" class="btn small" data-pane-toggle="diff-layout:no-source" aria-expanded="true">Files</button></span>
 </div>`;
   return html`<div class="diffview">
 ${diffSummary(files)}
 ${controls}
-<div class="difflayout">
+<div class="difflayout" id="diff-layout" data-panes>
 <aside class="diffFiles"><input type="search" placeholder="Filter changed files…" data-diff-filter aria-label="Filter changed files"><ul class="filelist">${fileList}</ul>${files.length > 300 ? html`<div class="muted">Showing first 300 of ${files.length} files.</div>` : ''}</aside>
 <div class="diffmain">${shown.map((f) => diffFileBlock(repo, f, opts.ctxTag, opts.split ?? false, opts.viewNewRef ?? null, opts.viewOldRef ?? null))}</div>
 </div>
+<div class="panebottom"><span class="muted small" data-viewed-progress>0 / ${shown.length} viewed</span><span class="muted small">${files.length > 300 ? `Showing first 300 of ${files.length} files.` : ''}</span></div>
 </div>`;
 }
