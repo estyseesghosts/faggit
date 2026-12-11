@@ -563,9 +563,9 @@ filtered Home; kind badges: `bare`, `worktree`, `submodule`, `nested`,
 single muted line inside the same block (rendered once, on every repo page); (3)
 the page pane itself. Tabs: primary **Code · Commits · Branches · Tags ·
 Insights** left-aligned, secondary **Status · Stashes · Worktrees · Nested ·
-Reflog · Search · About** right-aligned as one group (tabs with zero items show
-a count of 0 but remain visible, except Nested/Worktrees which hide when empty),
-counts in pills. Each pane carries one toolbar directly above the content it
+Reflog · Search · About** right-aligned as one group (tabs with zero items
+remain visible but omit the count pill, except Nested/Worktrees which hide when
+empty), nonzero counts in pills. Each pane carries one toolbar directly above the content it
 controls (controls grouped with whitespace, groups separated by a rule, one
 control size per bar) and, where it has paging or meta text, a bottom bar (meta
 text left, pager/actions right).
@@ -591,17 +591,19 @@ missing object in partial clone, timeout).
   Sort (Last committed ▾ / Name / Commit count / Disk size / Recently fetched),
   View (list / compact / grouped by folder) — then the Filters pane toggle, then
   Apply at the right end.
-- Rows (list view) are columns with a header row — Repository · Details · Path ·
-  Activity — each row's content:
-  - Name (link), kind badges, RemoteBadges or `local only`
-  - Description
+- Rows (list view) are columns with a header row and a fixed column contract
+  (Repository · Details · Path · Activity), so the Details column never
+  collapses under a long path. Each row's content:
+  - Name (link), `/ id`, kind badges, RemoteBadges or `local only`
+  - Description, clamped to two lines
   - Topics (chips)
-  - Language dot + name · License · Branch count · Tag count · dirty indicator
-    (`● 3 changed`) · ahead/behind (`↑2 ↓5`) · "Updated N ago" (latest committer
-    date across local branches)
-  - Path (shortened, copy button)
-  - Sparkline (commits/week, 52 weeks, all refs), right-aligned
-  - Group disclosure (§7.3)
+  - Details as short meta lines: Language dot + name · License; branch count ·
+    tag count; dirty indicator (`● 3 changed`) · ahead/behind (`↑2 ↓5`);
+    "Updated N ago" (latest committer date across local branches)
+  - Path (shortened, ellipsized with the full path in a tooltip, copy button)
+  - Sparkline (commits/week, 52 weeks, all refs), right-aligned, top-aligned
+  - Child repositories follow their parent as indented rows (no inert
+    disclosure toggles)
 - Compact view: the same table with a header row (Repository · Language ·
   Updated · Path), one line per repo: name, language, updated, path.
 - Grouped-by-folder view: collapsible directory tree of root with repos as
@@ -648,12 +650,13 @@ Equivalent to `/<repo>/-/tree/<default ref>/`, plus:
   (case-insensitive, any of `.md .markdown .rst .txt` or none), stacked so they
   remain readable without JavaScript; outline button listing headings per
   document. `.rst`/`.txt` render as preformatted text.
-- Inspector (consistent, collapsible; full at the tree root, compact in
-  subdirectories — compact omits the tracked-size, contributor, and language
-  scans and links to About for them):
+- Inspector (consistent, collapsible; at the tree root it is the third pane
+  column, in subdirectories it becomes a separator-led section after the
+  documents; the compact variant in subdirectories omits the tracked-size,
+  contributor, and language scans and links to About for them). On-disk paths
+  are not repeated here: the PathBar is the single path band.
   - Description, homepage (manifest `homepage`/`repository`), topics, license
   - Links: README, License, Activity (Insights)
-  - **Location**: worktree path, git dir (copy)
   - **Remotes** (§9.4), upstream ahead/behind for HEAD's branch, last fetch
   - **HEAD**: branch name or detached sha; operation in progress
   - **Working tree**: counts (staged/modified/untracked/conflicted) → Status
@@ -669,30 +672,40 @@ Equivalent to `/<repo>/-/tree/<default ref>/`, plus:
 ### 11.3 Tree — `/<repo>/-/tree/<ref>/<path>`
 
 - Left: collapsible **file-tree source list** (lazy, one directory per request
-  via `/_/frag/tree`), current path expanded and highlighted across the full
-  row, filter box at its top. Right: the collapsible repo inspector (§11.2),
-  present on every tree page. Source list and inspector hide/show independently
-  via the ref-bar toggles (`data-pane-toggle`, state in localStorage); the grid
-  is always source list + detail + inspector, so pages never reflow between
-  directory levels except through those toggles.
+  via `/_/frag/tree`; navigation only, at most two levels per view): it lists
+  the viewed path's parent directory, marks the viewed entry current across the
+  full row, and expands one level of children when that entry is a directory
+  (at the root it lists the root entries). Rows are one line each, ellipsized,
+  with SVG type icons; the filter box sits at its top. Right: the collapsible
+  repo inspector (§11.2) at the tree root. Source list and inspector hide/show
+  independently via the ref-bar toggles (`data-pane-toggle`, state in
+  localStorage); the detail column is `minmax(0,1fr)`, so long names never
+  blow out the grid.
 - Breadcrumbs: repo / dir / dir, each linked, with copy-path button.
 - Last-commit bar for the directory (latest commit touching `<path>`).
 - FileTable columns: icon · name · last commit message (link) · last commit
-  date. Header row `..` when not root.
+  date, with a visible header row and fixed column widths (icon and date fixed,
+  name and last commit share the rest and ellipsize). Header row `..` when not
+  root.
   - Order: directories first, then files, each alphabetical (case-insensitive,
     natural number sort).
   - Entry types: dir, file, executable (icon variant), symlink (`name → target`;
     links to target if inside repo tree), submodule (`name @ shortsha`; link to
     child repo if discovered, else the URL from `.gitmodules`), nested repo (in
     `:worktree`).
-  - Disk-state badge per entry when ref is `:worktree` or equals HEAD.
+  - Disk-state badge per entry when ref is `:worktree` or equals HEAD; the
+    default `clean on disk` state is not labelled.
 - Directory README rendered below if present.
 
 **Last commit per entry** (fragment `/_/frag/lastcommits?repo&ref&path`): stream
 `git log -z --format=%H%x00%ct%x00%an%x00%s --name-only <ref> -- <path>/`, map
 each listed path to its direct child under `<path>`, assign on first sight, stop
 when all assigned or after 5 000 commits or 5 s (unassigned show "—"). Cache by
-`(commitSha, path)`.
+`(commitSha, path)`. The fragment returns bare rows keyed by entry name; the
+client patches the matching row's last-commit and date cells in place (it must
+not append a second table), then drops the placeholder container. Without
+JavaScript the placeholder table remains usable and the container is a plain
+link to the fragment.
 
 ### 11.4 Blob — `/<repo>/-/blob/<ref>/<path>`
 
@@ -990,19 +1003,26 @@ requests.
 - Layout follows the 2009 HIG layout principles (hig-09, Layout Guidelines pp.
   347–365; Windows; Controls grouping/bottom bar), adapted to scrolling web
   pages — principles and structure only, visual styling (colors, type, radii)
-  unchanged pending a separate restyle pass: app frame / repo frame / pane bands
-  (§11); max-width centered content (1280 px) with proportional spacing tokens
-  (`--space-1..5`, `--gutter: clamp(12px, 2vw, 20px)`, `--content-w`,
+  unchanged pending a separate restyle pass. The normative core is the
+  equalities, not the example pixel values (source lists at most two levels,
+  navigation only; one control size per pane; grouping by white space,
+  separators or group boxes chosen by density): app frame / repo frame / pane
+  bands (§11); max-width centered content (1280 px) with proportional spacing
+  tokens (`--space-1..5`, `--gutter: clamp(12px, 2vw, 20px)`, `--content-w`,
   `--source-w` 300 px, `--inspector-w` 296 px, `--filter-w` 220 px) instead of
-  fixed window pixels; grouping hierarchy — whitespace within a toolbar group, a
-  separator between groups, separator-led sections, and a bordered Box only
-  around a list/code/diff surface; one control size per bar (regular in pane
-  toolbars, small only for inline row actions); segmented controls only for
+  fixed window pixels; grouping hierarchy — whitespace within a toolbar group,
+  a separator between groups, separator-led sections, and a bordered Box only
+  around a list/code/diff surface (source lists and the inspector are splitter-
+  separated, not boxed); one toolbar flex pattern and one gap scale for every
+  pane toolbar; one control size per bar (regular in pane toolbars, small only
+  in bottom bars and inline row actions); segmented controls only for
   equal-width view switches within one pane; tabbed panes show one pane at a
   time; pane titles/breadcrumbs inside the detail pane, meta text and paging in
   a bottom bar; consistent collapsible source list and inspector panes
-  (`data-pane-toggle`, persisted). Content model, pill counters, and label chips
-  remain GitHub-style.
+  (`data-pane-toggle`, persisted); fixed column contracts on the home repo
+  table and the file table so long values ellipsize instead of crushing their
+  neighbours. Content model, pill counters, and label chips remain
+  GitHub-style.
 - System font stack for UI; `ui-monospace, SFMono-Regular, Menlo, Consolas,
   monospace` for code; 12–13 px code size, 14 px UI.
 - Diff colors: added/removed line and word backgrounds for both themes, meeting
@@ -1279,3 +1299,12 @@ README.
   as-is until a separate restyle pass. Inspector is consistent and collapsible
   on every tree page (full at root, compact in subdirectories) instead of
   root-only (§11.2–11.3, §13 amended).
+- HIG layout pass, second round (2026-12-10, chosen): (1) the sidebar is a
+  two-level navigation source list (viewed entry current + one expanded child
+  level), not a duplicate of the detail listing; (2) the inspector is the third
+  column only at the tree root and a separator-led section below the documents
+  in subdirectories; (3) zero-count tab pills are omitted (tabs stay visible);
+  (4) the default `clean on disk` badge is not labelled; (5) the last-commit
+  fragment patches existing table cells instead of appending a second table;
+  (6) PathBar is the single path band (the inspector no longer repeats
+  Location) and drops the Worktree item when it duplicates the current Path.
